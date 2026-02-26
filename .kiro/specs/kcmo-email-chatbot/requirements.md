@@ -17,10 +17,10 @@ Note: AWS SES inbound email receiving is only available in us-east-1, us-west-2,
 - **Response_Generator**: The AI component (backed by Amazon Bedrock) that produces draft responses from the Knowledge_Base.
 - **Feedback_Inbox**: A dedicated email address where staff can forward poor-quality AI drafts to flag them for knowledge base improvement and quality review.
 - **Staff_Reviewer**: A city employee who receives AI-generated draft responses by email, edits if needed, and manually sends the approved response to the original customer.
-- **FAQ_Manager**: The component that identifies, stores, and surfaces frequently asked questions and their approved answers.
+- **FAQ_Manager**: The component that identifies frequently asked questions by detecting semantic similarity across ingested inquiries and tracking occurrence counts for passive analytics.
 - **Bilingual_Responder**: The component responsible for detecting inquiry language and generating responses in English or Spanish.
 - **Audit_Log**: An immutable record of all system actions including email receipt, draft generation, review decisions, and email delivery.
-- **Knowledge_Base_Admin**: A city employee with permissions to manually place documents in the `kb-documents/` S3 prefix, review the feedback queue, and manage FAQ entries.
+- **Knowledge_Base_Admin**: A city employee with permissions to manually place documents in the `kb-documents/` S3 prefix and review the feedback queue via direct DynamoDB access.
 - **Web_Crawler**: A separate ECS Fargate service (Docker image from Amazon ECR) that crawls public city planning website URLs, extracts PDF and Markdown documents, and deposits them in the `kb-documents/` S3 prefix. Developed independently; this system integrates with it via the shared S3 prefix.
 - **Inbound_Queue**: The SQS queue that buffers inbound email notifications from SES receipt rules, decoupling email receipt from ingestion processing.
 - **Outbound_Queue**: The SQS queue that buffers outbound draft email delivery tasks, decoupling draft generation from email dispatch.
@@ -84,7 +84,6 @@ Note: AWS SES inbound email receiving is only available in us-east-1, us-west-2,
 1. THE Knowledge_Base SHALL use the `kb-documents/` prefix of the shared S3 bucket as its document intake point — any document placed in that prefix SHALL be eligible for Bedrock KB indexing.
 2. WHEN a new document is placed in the `kb-documents/` S3 prefix, THE Knowledge_Base SHALL trigger a Bedrock KB sync via S3 event notification to index the new content.
 3. THE Knowledge_Base_Admin SHALL be able to manually place PDF and Markdown documents in the `kb-documents/` S3 prefix to seed the knowledge base for the POC.
-4. THE Knowledge_Base SHALL require Knowledge_Base_Admin authentication via Amazon Cognito before permitting access to admin endpoints for viewing indexed documents or managing the retraining queue.
 
 > Note: A Web_Crawler (ECS Fargate task using a Docker image from Amazon ECR) is being developed as a separate service. It crawls public city planning websites, extracts PDF and Markdown documents, and deposits them into the `kb-documents/` S3 prefix. This system integrates with it via the shared S3 prefix and the S3 event-triggered Bedrock KB sync.
 
@@ -113,21 +112,19 @@ Note: AWS SES inbound email receiving is only available in us-east-1, us-west-2,
 2. WHEN an email is received by the Feedback_Inbox, THE Feedback_Inbox SHALL store the email and associate it with a feedback queue for Knowledge_Base_Admin review.
 3. THE Chatbot SHALL provide a mechanism for Staff_Reviewers to flag an inquiry and its draft response as a quality issue by forwarding the draft review email to the Feedback_Inbox.
 4. WHEN a Staff_Reviewer forwards a draft review email to the Feedback_Inbox, THE Feedback_Inbox SHALL add the inquiry and draft to the feedback queue.
-5. THE Knowledge_Base_Admin SHALL be able to view all items in the feedback queue and mark each as reviewed.
+
+---
 
 ---
 
 ### Requirement 7: Frequently Asked Questions Identification
 
-**User Story:** As a Knowledge_Base_Admin, I want the system to identify and surface frequently asked questions, so that I can prioritize knowledge base improvements and create canonical answers.
+**User Story:** As a Knowledge_Base_Admin, I want the system to passively identify frequently asked questions, so that I can understand which topics customers ask about most and prioritize knowledge base improvements.
 
 #### Acceptance Criteria
 
 1. THE FAQ_Manager SHALL analyze ingested inquiries and identify questions that match or are semantically similar to previously received inquiries.
-2. WHEN an inquiry is identified as a frequently asked question, THE FAQ_Manager SHALL associate it with an existing FAQ entry or create a new candidate FAQ entry.
-3. THE Knowledge_Base SHALL provide Knowledge_Base_Admins with access to current FAQ entries and their occurrence counts.
-4. WHEN a Knowledge_Base_Admin approves a candidate FAQ entry, THE FAQ_Manager SHALL promote it to the active FAQ list and make it available to the Response_Generator as a high-priority knowledge source.
-5. THE FAQ_Manager SHALL rank FAQ entries by frequency of occurrence and recency.
+2. WHEN an inquiry is identified as matching an existing FAQ entry, THE FAQ_Manager SHALL increment that entry's occurrence count and update its last-seen timestamp. WHEN no matching entry exists, THE FAQ_Manager SHALL create a new FAQ entry for the inquiry.
 
 ---
 
@@ -153,7 +150,7 @@ Note: AWS SES inbound email receiving is only available in us-east-1, us-west-2,
 #### Acceptance Criteria
 
 1. THE Chatbot SHALL encrypt all data at rest in DynamoDB and S3 using AWS managed keys (KMS).
-2. THE Chatbot SHALL enforce HTTPS/TLS for all API endpoints and data in transit.
+2. THE Chatbot SHALL enforce TLS for all data in transit.
 3. THE Chatbot SHALL store all credentials and API keys in AWS Secrets Manager and SHALL NOT hardcode secrets in source code or configuration files.
 4. THE Chatbot SHALL apply IAM least-privilege policies, granting each Lambda function only the minimum permissions required for its specific operations. IAM policies SHALL scope S3 access to specific prefixes using resource ARNs (e.g., `arn:aws:s3:::kcmo-chatbot-*/{prefix}/*`) rather than granting full bucket access.
 5. THE Chatbot SHALL redact sender PII (name, email address, phone number) from all CloudWatch log entries.

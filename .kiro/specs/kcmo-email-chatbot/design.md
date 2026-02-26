@@ -46,22 +46,13 @@ flowchart TD
     S3_FB -->|S3 Event| FBS[Lambda\nFeedback_Service]
     FBS -->|store feedback item| DDB_FB[DynamoDB\nFeedback Queue]
 
-    Admin([Knowledge_Base_Admin]) -->|HTTPS| APIGW[API Gateway]
-    APIGW -->|Cognito JWT| KBA[Lambda\nKB_Admin_Service]
-    KBA -->|view feedback queue| DDB_FB
-    KBA -->|view FAQ entries| DDB_FAQ[DynamoDB\nFAQ Store]
-    KBA -->|list KB documents| S3_KB
-
-    Admin -->|manual doc upload| S3_KB
+    Admin([Knowledge_Base_Admin]) -->|manual doc upload| S3_KB
     S3_KB -->|S3 Event: new doc| KB
 
     FUTURE[ECS Fargate\nWeb_Crawler\n- ECR Docker image\n- deposits docs to kb-documents/] -->|writes docs| S3_KB
 
     EIS -->|FAQ analysis| FAQ[Lambda\nFAQ_Manager]
-    FAQ -->|store/update FAQ| DDB_FAQ
-
-    FRONTEND[Next.js Admin UI\nAmplify] -->|API calls| APIGW
-    Admin -->|HTTPS| FRONTEND
+    FAQ -->|store/update FAQ| DDB_FAQ[DynamoDB\nFAQ Store]
 ```
 
 > Note: `S3 raw-emails/ prefix`, `S3 kb-documents/ prefix`, and `S3 retraining/ prefix` are all prefixes within a single shared bucket named `kcmo-chatbot-{account}-{region}`.
@@ -74,7 +65,6 @@ flowchart TD
 | Response_Generator | Lambda (Python) | Language detection, Bedrock RAG query, draft generation, publish to Outbound_Queue |
 | Email_Dispatch_Service | Lambda (Python) | Poll Outbound_Queue, send draft review email via SES SendEmail |
 | Feedback_Service | Lambda (Python) | Process forwarded feedback emails, store in DynamoDB feedback queue |
-| KB_Admin_Service | Lambda (Python) | FAQ/feedback queue management, KB document listing |
 | FAQ_Manager | Lambda (Python) | Semantic similarity analysis of ingested inquiries, FAQ candidate creation |
 | Inbound_Queue | SQS | Buffers S3 event notifications for email ingestion |
 | Outbound_Queue | SQS | Buffers draft delivery tasks |
@@ -85,10 +75,9 @@ flowchart TD
 | `feedback/` prefix | S3 | Stores raw forwarded feedback emails |
 | Email Store | DynamoDB | Parsed email records |
 | Audit Log | DynamoDB | Immutable audit events |
-| FAQ Store | DynamoDB | FAQ entries and candidate FAQs |
+| FAQ Store | DynamoDB | FAQ entries with occurrence counts for passive analytics |
 | Feedback Queue | DynamoDB | Feedback items pending admin review |
 | Bedrock Knowledge Base | Amazon Bedrock | RAG retrieval over planning documents |
-| Admin UI | Next.js / Amplify | FAQ review, retraining queue, KB document listing |
 | Web_Crawler | ECS Fargate (ECR image) | Separate service that crawls public city planning URLs and deposits PDF/Markdown docs to `kb-documents/` prefix, triggering Bedrock KB sync via S3 event |
 
 ---
@@ -207,20 +196,6 @@ Triggered by S3 event notifications from the `feedback/` prefix (SES receipt rul
 - Store feedback item in DynamoDB Feedback Queue with status `PENDING_REVIEW`
 - Write feedback receipt audit event
 
-### KB_Admin_Service Lambda
-
-Exposed via API Gateway (Cognito-protected). Handles admin operations for FAQ management, retraining queue review, and crawler control.
-
-**Endpoints:**
-
-| Method | Path | Description |
-|---|---|---|
-| GET | /documents | List documents currently in KB (read-only) |
-| GET | /feedback | List feedback queue items |
-| PATCH | /feedback/{item_id} | Mark feedback item as reviewed |
-| GET | /faqs | List FAQ entries with occurrence counts |
-| PATCH | /faqs/{faq_id} | Approve/reject candidate FAQ entry |
-
 ### FAQ_Manager Lambda
 
 Invoked asynchronously by Response_Generator after each ingestion.
@@ -228,9 +203,8 @@ Invoked asynchronously by Response_Generator after each ingestion.
 **Responsibilities:**
 - Generate embedding for new inquiry using Bedrock Titan Embeddings
 - Query DynamoDB FAQ Store for semantically similar existing entries (cosine similarity threshold)
-- If match found: increment occurrence count, update recency
-- If no match: create candidate FAQ entry with status `CANDIDATE`
-- Rank FAQ entries by frequency and recency
+- If match found: increment occurrence count, update `last_seen_at` timestamp
+- If no match: create a new FAQ entry for the inquiry
 
 ---
 
@@ -287,12 +261,8 @@ Invoked asynchronously by Response_Generator after each ingestion.
 | faq_id | S | UUID |
 | question_text | S | Representative question text |
 | embedding | L | Bedrock Titan embedding vector |
-| occurrence_count | N | Number of times matched |
+| occurrence_count | N | Number of times this question pattern has been matched |
 | last_seen_at | S | ISO 8601 timestamp of most recent match |
-| status | S | `CANDIDATE` \| `ACTIVE` \| `REJECTED` |
-| approved_answer | S | Canonical answer (set when promoted to ACTIVE) |
-| created_at | S | ISO 8601 |
-| updated_at | S | ISO 8601 |
 
 ### DynamoDB: Feedback Queue
 
@@ -397,12 +367,6 @@ Both queues: SSE with AWS managed key, configurable via CDK context parameters (
 
 **Validates: Requirements 3.5**
 
-### Property 11: KB admin endpoints require authentication
-
-*For any* HTTP request to a KB admin endpoint (GET /documents, PATCH /retraining/{id}, PATCH /faqs/{id}) that does not include a valid Cognito JWT, the response status code should be 401 or 403.
-
-**Validates: Requirements 4.4**
-
 ### Property 13: Language-matched draft response
 
 *For any* email body that is detected as Spanish (`es`), the draft response language should be Spanish; for any email body detected as English (`en`), the draft response language should be English. For any ambiguous input, the draft response language should default to English and the record should be flagged for language verification.
@@ -425,19 +389,7 @@ Both queues: SSE with AWS managed key, configurable via CDK context parameters (
 
 *For any* sequence of semantically similar inquiries processed by FAQ_Manager, the occurrence count of the matching FAQ entry should increase by one for each match, and the `last_seen_at` timestamp should be updated to the most recent inquiry's ingestion time.
 
-**Validates: Requirements 7.1, 7.2, 7.3**
-
-### Property 17: FAQ promotion state transition
-
-*For any* FAQ entry with status `CANDIDATE`, approving it via PATCH /faqs/{faq_id} should result in its status changing to `ACTIVE` and the entry appearing in the active FAQ list.
-
-**Validates: Requirements 7.4**
-
-### Property 18: FAQ list ordering invariant
-
-*For any* list of FAQ entries returned by the GET /faqs endpoint, the entries should be ordered such that no entry with a lower `occurrence_count` appears before an entry with a higher `occurrence_count` (with recency as a tiebreaker).
-
-**Validates: Requirements 7.5**
+**Validates: Requirements 7.1, 7.2**
 
 ### Property 19: Infrastructure encryption configuration
 
@@ -480,13 +432,6 @@ Both queues: SSE with AWS managed key, configurable via CDK context parameters (
 | SES SendEmail hard failure | Lambda raises exception → SQS retries → Outbound_DLQ after 3 failures; alert via CloudWatch alarm on DLQ depth |
 | DynamoDB audit write error | Log warning; do not fail the dispatch (best-effort audit for dispatch step) |
 
-### KB Admin Failures
-
-| Failure | Handling |
-|---|---|
-| Bedrock KB sync error | Log error with run_id; admin can view document list via GET /documents |
-| Cognito token validation failure | Return 401 immediately; log attempt without PII |
-
 ### Dead-Letter Queue Monitoring
 
 Both DLQs should have CloudWatch alarms on `ApproximateNumberOfMessagesVisible > 0` to alert operations staff. A runbook should document the manual reprocessing procedure.
@@ -507,7 +452,6 @@ Focus areas:
 - Email parser: specific MIME structures (plain text, HTML, multipart, attachments, no-body)
 - Draft email composer: specific subject line formatting, body structure
 - Language detection fallback: ambiguous input defaults to English with flag
-- KB admin API: authentication rejection, document list response
 - Audit log writer: correct event types and field presence
 - CDK stack: synthesized template assertions for encryption, DLQ, IAM policies
 
@@ -531,12 +475,9 @@ Tag format: `# Feature: kcmo-email-chatbot, Property {N}: {property_text}`
 | P8: Subject prefix | Generate arbitrary subject strings; assert composed subject equals `[AI DRAFT] ` + original | hypothesis |
 | P9: No direct customer email | Generate draft tasks with random sender addresses; assert To: is never the sender | hypothesis |
 | P10: Attachment notice | Generate draft tasks with has_attachments=true; assert body contains attachment notice | hypothesis |
-| P11: Auth enforcement | Generate requests without/with invalid tokens to admin endpoints; assert 401/403 | hypothesis |
 | P13: Language-matched response | Generate Spanish/English/ambiguous bodies; assert response language matches | hypothesis |
 | P14: Feedback round-trip | Generate forwarded emails; assert DynamoDB item created and retrievable | hypothesis |
 | P16: FAQ occurrence count | Generate sequences of similar inquiries; assert count increments monotonically | hypothesis |
-| P17: FAQ promotion | Generate CANDIDATE FAQ entries; assert PATCH changes status to ACTIVE | hypothesis |
-| P18: FAQ ordering | Generate FAQ lists with varying counts; assert ordering invariant holds | hypothesis |
 | P19: Audit completeness | Generate full pipeline runs; assert three audit events per email_id | hypothesis |
 | P20: Infrastructure encryption | CDK synth assertions; assert all tables/buckets/queues have encryption | cdk assertions |
 | P21: DLQ configuration | CDK synth assertions; assert both queues have redrive policy with maxReceiveCount=3 | cdk assertions |
