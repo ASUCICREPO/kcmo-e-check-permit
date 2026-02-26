@@ -34,6 +34,7 @@ flowchart TD
     RG -->|RAG query| KB[Bedrock\nKnowledge Base]
     KB -->|retrieve docs| S3_KB[S3\nkb-documents/ prefix]
     RG -->|generate draft| BEDROCK[Amazon Bedrock\nFoundation Model]
+    RG -->|update: draft_response + confidence_score| DDB
     RG -->|publish draft task| OQ[SQS\nOutbound_Queue]
     OQ_DLQ[SQS\nOutbound_DLQ] -.->|failed msgs| OQ
     OQ -->|poll| EDS[Lambda\nEmail_Dispatch_Service]
