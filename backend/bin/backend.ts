@@ -3,18 +3,15 @@ import * as cdk from 'aws-cdk-lib';
 import { BackendStack } from '../lib/backend-stack';
 
 const app = new cdk.App();
-new BackendStack(app, 'BackendStack', {
-  /* If you don't specify 'env', this stack will be environment-agnostic.
-   * Account/Region-dependent features and context lookups will not work,
-   * but a single synthesized template can be deployed anywhere. */
 
-  /* Uncomment the next line to specialize this stack for the AWS Account
-   * and Region that are implied by the current CLI configuration. */
-  // env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
-
-  /* Uncomment the next line if you know exactly what Account and Region you
-   * want to deploy the stack to. */
-  // env: { account: '123456789012', region: 'us-east-1' },
-
-  /* For more information, see https://docs.aws.amazon.com/cdk/latest/guide/environments.html */
+// ADR: Explicit env binding for account/region
+// Rationale: SES inbound is only available in us-east-1, us-west-2, eu-west-1.
+//            VPC lookups and Bedrock KB require a concrete account+region at synth time.
+// Alternative: Environment-agnostic stack (rejected — breaks VPC lookup and SES region constraint)
+new BackendStack(app, 'KcmoChatbotStack', {
+  env: {
+    account: process.env.CDK_DEFAULT_ACCOUNT,
+    region: process.env.CDK_DEFAULT_REGION,
+  },
+  description: 'KCMO Email Chatbot — AI-powered email triage for Building Permit / Planning dept',
 });
