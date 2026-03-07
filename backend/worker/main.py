@@ -394,45 +394,68 @@ class CrawlOrchestrator:
 
     async def run(self) -> Dict:
         print("=" * 70)
-        print("  WEB CRAWLER v4 (Lightweight)")
+        print("  WEB CRAWLER v4 (Lightweight) - DEBUG MODE")
+        print("=" * 70)
         print(f"  URL:         {self.source_url}")
         print(f"  Job ID:      {self.job_id}")
         print(f"  Storage:     {'S3 (' + S3_BUCKET + ')' if USE_S3 else 'Local (' + self.output_dir + ')'}")
         print(f"  Concurrency: {self.concurrency}")
         print(f"  Max pages:   {self.max_pages}")
+        print(f"  Max depth:   {self.max_depth}")
         print(f"  Page scope:  {self.scope_type}" + (" (markdown skipped)" if self.scope_type == "none" else ""))
         print(f"  PDF scope:   {self.pdf_scope}")
         print(f"  DOC scope:   {self.doc_scope}")
         print(f"  Images:      {'inline in markdown' if self.include_images else 'excluded'}")
         print(f"  Download images: {'yes' if self.download_images else 'no'}")
         print(f"  Browser:     {self.use_browser}")
+        print(f"  JS Detection Threshold: {JS_DETECTION_THRESHOLD} links")
+        print("=" * 70)
+        print("\n💡 TIP: Watch for these key indicators:")
+        print("   - 'Found X sitemap URLs' → If 0, falls back to BFS")
+        print("   - 'Detected JavaScript-rendered site' → Auto-switches to browser")
+        print("   - 'Filtered to X URLs' → Check if scope is too restrictive")
+        print("   - HTTP status codes (429/503) → Rate limiting issues")
         print("=" * 70)
 
         try:
             # ---- Phase 1: SITEMAP DISCOVERY ----
+            # Try to find sitemap.xml via robots.txt and common paths
             self.storage.write_status(
                 self.source_url, STATUS_RUNNING, PHASE_DISCOVERING,
                 started_at=self.started_at,
             )
             print(f"\n[PHASE 1] Sitemap Discovery")
             print("-" * 40)
+            print(f"  🔍 Checking robots.txt and common sitemap paths...")
             sm = SitemapDiscovery(self.source_url)
             entries = await sm.discover()
             sm_urls = [e.url for e in entries]
-            print(f"  Found {len(sm_urls)} sitemap URLs")
+            print(f"  ✅ Found {len(sm_urls)} sitemap URLs")
+            if len(sm_urls) == 0:
+                print(f"  ⚠️  No sitemap found - will use BFS link crawling as fallback")
+            else:
+                print(f"  📄 Sample URLs from sitemap:")
+                for url in sm_urls[:5]:
+                    print(f"     - {url}")
+                if len(sm_urls) > 5:
+                    print(f"     ... and {len(sm_urls) - 5} more")
 
             # PDF/doc URLs discovered during BFS (empty if sitemap was found)
             bfs_pdfs: Set[str] = set()
             bfs_docs: Set[str] = set()
 
             # ---- Phase 1b: BFS LINK CRAWL FALLBACK ----
+            # Only runs if sitemap discovery found nothing
             if len(sm_urls) == 0:
                 print(f"\n[PHASE 1b] No sitemap found — falling back to BFS link crawl")
                 print("-" * 40)
+                print(f"  🕷️  Starting breadth-first search from seed URL...")
+                print(f"  📊 Settings: max_depth={self.max_depth}, max_pages={self.max_pages}")
 
                 # Force browser mode: launch browser before BFS
                 if self.use_browser == "on":
-                    print(f"  [BROWSER] --use-browser=on — launching browser for all phases")
+                    print(f"  🌐 [BROWSER] --use-browser=on — launching browser for all phases")
+                    print(f"     This will handle JavaScript-rendered content")
                     self._browser_fetcher = BrowserFetcher(BROWSER_CONCURRENCY)
                     await self._browser_fetcher.start()
 
@@ -449,15 +472,19 @@ class CrawlOrchestrator:
                 bfs_pdfs = link_crawler.discovered_pdfs
                 bfs_docs = link_crawler.discovered_docs
 
+                print(f"  ✅ BFS complete: found {len(sm_urls)} page URLs")
+                
                 # Auto-detect: if BFS found very few links, site is likely JS-rendered
                 if (self.use_browser == "auto"
                         and len(sm_urls) <= JS_DETECTION_THRESHOLD
                         and not self._browser_fetcher):
-                    print(f"\n[PHASE 1b+] Detected JavaScript-rendered site "
-                          f"({len(sm_urls)} links found) — retrying with browser")
+                    print(f"\n[PHASE 1b+] 🚨 Detected JavaScript-rendered site!")
+                    print(f"  ⚠️  Only {len(sm_urls)} links found (threshold: {JS_DETECTION_THRESHOLD})")
+                    print(f"  🌐 Auto-launching headless browser to render JavaScript...")
                     print("-" * 40)
                     self._browser_fetcher = BrowserFetcher(BROWSER_CONCURRENCY)
                     await self._browser_fetcher.start()
+                    print(f"  🔄 Retrying BFS with browser rendering...")
                     link_crawler2 = LinkCrawler(
                         source_url=self.source_url,
                         scope_type=self.scope_type if self.scope_type != "none" else "all",
@@ -469,25 +496,39 @@ class CrawlOrchestrator:
                     sm_urls = await link_crawler2.crawl()
                     bfs_pdfs |= link_crawler2.discovered_pdfs
                     bfs_docs |= link_crawler2.discovered_docs
+                    print(f"  ✅ Browser BFS complete: found {len(sm_urls)} page URLs")
 
                 if bfs_pdfs or bfs_docs:
-                    print(f"  BFS discovered: {len(bfs_pdfs)} PDFs, {len(bfs_docs)} docs")
+                    print(f"  📎 BFS discovered: {len(bfs_pdfs)} PDFs, {len(bfs_docs)} docs")
 
             # Filter pages by scope (if not "all" and not "none")
+            # This determines which pages will actually be scraped
             if self.scope_type not in ("all", "none"):
+                print(f"\n  🔍 Applying scope filter: '{self.scope_type}'")
                 page_filter = build_scope_regex(self.source_url, self.scope_type)
+                print(f"     Regex pattern: {page_filter.pattern}")
                 sm_urls_filtered = [u for u in sm_urls if page_filter.match(u)]
-                print(f"  Filtered to {len(sm_urls_filtered)} URLs matching scope '{self.scope_type}'")
+                print(f"  ✅ Filtered to {len(sm_urls_filtered)} URLs matching scope '{self.scope_type}'")
+                if len(sm_urls) - len(sm_urls_filtered) > 0:
+                    print(f"  ⚠️  Excluded {len(sm_urls) - len(sm_urls_filtered)} URLs outside scope")
+                    print(f"     Sample excluded URLs:")
+                    excluded = [u for u in sm_urls if not page_filter.match(u)][:3]
+                    for url in excluded:
+                        print(f"       - {url}")
             else:
                 sm_urls_filtered = sm_urls
+                print(f"  ℹ️  No scope filter applied (scope_type={self.scope_type})")
 
             # Cap to max_pages
             scrape_urls = sm_urls_filtered[:self.max_pages]
+            if len(sm_urls_filtered) > self.max_pages:
+                print(f"  ⚠️  Capped to {self.max_pages} pages (found {len(sm_urls_filtered)} total)")
+            
             if self.scope_type == "none":
-                print(f"  Markdown: SKIPPED (scope_type=none)")
-                print(f"  Pages available for document discovery: {len(sm_urls)}")
+                print(f"  ℹ️  Markdown: SKIPPED (scope_type=none)")
+                print(f"  📄 Pages available for document discovery: {len(sm_urls)}")
             else:
-                print(f"  Will scrape {len(scrape_urls)} pages")
+                print(f"  📝 Will scrape {len(scrape_urls)} pages to markdown")
 
             # ---- Phase 1.5: DOCUMENT DISCOVERY (PDF + docs) ----
             discovered_pdfs: Set[str] = set()

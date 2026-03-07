@@ -58,6 +58,9 @@ class LinkCrawler:
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
             return False
+        # Filter out Angular/Vue template syntax
+        if "{{" in url or "}}" in url or "{%" in url or "%}" in url:
+            return False
         path_lower = parsed.path.lower()
         if any(path_lower.endswith(ext) for ext in SKIP_EXT):
             return False
@@ -128,14 +131,24 @@ class LinkCrawler:
         visited: Set[str] = set()
         queue: List[str] = [self.source_url]
 
-        print(f"  [LINK CRAWLER] Starting BFS from {self.source_url}")
-        print(f"  [LINK CRAWLER] Scope: {self.scope_type}, Max pages: {self.max_pages}, Max depth: {self.max_depth}")
+        print(f"  🕷️  [LINK CRAWLER] Starting BFS from {self.source_url}")
+        print(f"  📊 [LINK CRAWLER] Config:")
+        print(f"     - Scope: {self.scope_type}")
+        print(f"     - Max pages: {self.max_pages}")
+        print(f"     - Max depth: {self.max_depth}")
+        print(f"     - Concurrency: {self.concurrency}")
+        print(f"     - Browser: {'enabled' if self.browser_fetcher else 'disabled (HTTP only)'}")
+        print(f"  🎯 [LINK CRAWLER] Scope regex: {self._scope_filter.pattern}")
 
         sem = asyncio.Semaphore(self.concurrency)
 
         async with aiohttp.ClientSession() as session:
             for depth in range(self.max_depth + 1):
                 if not queue or len(discovered) >= self.max_pages:
+                    if not queue:
+                        print(f"  ℹ️  [LINK CRAWLER] Queue empty at depth {depth}")
+                    if len(discovered) >= self.max_pages:
+                        print(f"  ⚠️  [LINK CRAWLER] Max pages ({self.max_pages}) reached at depth {depth}")
                     break
 
                 # Dedup and cap the batch
@@ -145,9 +158,10 @@ class LinkCrawler:
                         batch.append(u)
                         visited.add(u)
                 if not batch:
+                    print(f"  ℹ️  [LINK CRAWLER] No new URLs to process at depth {depth}")
                     break
 
-                print(f"  [LINK CRAWLER] Depth {depth}: fetching {len(batch)} pages...")
+                print(f"  🔄 [LINK CRAWLER] Depth {depth}: fetching {len(batch)} pages...")
 
                 # Fetch in chunks of 100
                 next_queue: Set[str] = set()
@@ -179,10 +193,19 @@ class LinkCrawler:
                 doc_info = ""
                 if self.discovered_pdfs or self.discovered_docs:
                     doc_info = f", {len(self.discovered_pdfs)} PDFs, {len(self.discovered_docs)} docs found"
-                print(f"  [LINK CRAWLER] Depth {depth}: {len(discovered)} URLs found, {len(queue)} in next queue{doc_info}")
+                print(f"  ✅ [LINK CRAWLER] Depth {depth}: {len(discovered)} URLs discovered, {len(queue)} in next queue{doc_info}")
 
         doc_info = ""
         if self.discovered_pdfs or self.discovered_docs:
             doc_info = f" + {len(self.discovered_pdfs)} PDFs + {len(self.discovered_docs)} docs"
-        print(f"  [LINK CRAWLER] Complete: {len(discovered)} URLs discovered via BFS{doc_info}")
+        print(f"  🎉 [LINK CRAWLER] Complete: {len(discovered)} URLs discovered via BFS{doc_info}")
+        
+        # Show sample of discovered URLs
+        if discovered:
+            print(f"  📄 Sample discovered URLs:")
+            for url in discovered[:5]:
+                print(f"     - {url}")
+            if len(discovered) > 5:
+                print(f"     ... and {len(discovered) - 5} more")
+        
         return discovered[:self.max_pages]

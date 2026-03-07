@@ -44,20 +44,39 @@ class SitemapDiscovery:
     async def discover(self) -> List[SitemapEntry]:
         parsed = urlparse(self.source_url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
-        print(f"\n  [SITEMAP] Discovering sitemaps for {origin}")
+        print(f"\n  🗺️  [SITEMAP] Discovering sitemaps for {origin}")
+        print(f"  🔍 [SITEMAP] Checking robots.txt...")
 
         urls: Set[str] = set()
-        for sm in await self._from_robots(f"{origin}/robots.txt"):
+        robots_sitemaps = await self._from_robots(f"{origin}/robots.txt")
+        for sm in robots_sitemaps:
             urls.add(sm)
+            print(f"     ✅ Found in robots.txt: {sm}")
+        
+        if not robots_sitemaps:
+            print(f"     ℹ️  No sitemaps declared in robots.txt")
+        
+        print(f"  🔍 [SITEMAP] Checking common sitemap paths...")
         for path in self.COMMON_PATHS:
             urls.add(f"{origin}{path}")
+            print(f"     - Trying: {origin}{path}")
 
+        print(f"  📊 [SITEMAP] Total candidate URLs to check: {len(urls)}")
+        
         for u in urls:
             if len(self.entries) >= MAX_SITEMAP_ENTRIES:
+                print(f"  ⚠️  [SITEMAP] Reached max entries limit ({MAX_SITEMAP_ENTRIES})")
                 break
             await self._parse(u)
 
-        print(f"  [SITEMAP] Discovered {len(self.entries)} seed URLs")
+        print(f"  🎉 [SITEMAP] Discovered {len(self.entries)} seed URLs")
+        if self.entries:
+            print(f"  📄 Sample sitemap entries:")
+            for entry in self.entries[:5]:
+                print(f"     - {entry.url}")
+            if len(self.entries) > 5:
+                print(f"     ... and {len(self.entries) - 5} more")
+        
         return self.entries
 
     async def _from_robots(self, url: str) -> List[str]:

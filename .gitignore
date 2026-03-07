@@ -56,3 +56,10 @@ yarn-error.log*
 
 # Vercel
 .vercel
+
+# Crawler output
+backend/output/
+backend/venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/*.log

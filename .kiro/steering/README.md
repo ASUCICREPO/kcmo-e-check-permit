@@ -8,6 +8,7 @@ Organized guidance for CIC projects. Files auto-load based on context to minimiz
 .kiro/steering/
 ├── README.md                                    # This file
 ├── ASU-CIC-architectural-standards.md          # Core principles (always loaded)
+├── check-implemented-features.md               # Check existing features before creating specs (always loaded)
 ├── security-check-workflow.md                  # Security check workflow (manual)
 ├── backend/
 │   └── backend-standards.md                    # CDK/Lambda patterns (all backend files)
@@ -31,6 +32,7 @@ Organized guidance for CIC projects. Files auto-load based on context to minimiz
 
 ### Always Loaded
 - `ASU-CIC-architectural-standards.md` - Core principles for all CIC projects
+- `check-implemented-features.md` - Check existing features before creating specs
 - `security-compliance.md` - Documentation, threat modeling, legal hygiene
 
 ### Auto-loaded by File Pattern
@@ -59,11 +61,11 @@ Organized guidance for CIC projects. Files auto-load based on context to minimiz
 Steering files automatically load when reading files in their target directories:
 
 **Reading any backend file** (`backend/**/*`):
-- Always loaded: `ASU-CIC-architectural-standards` + `security-compliance`
+- Always loaded: `ASU-CIC-architectural-standards` + `check-implemented-features` + `security-compliance`
 - Backend-specific: `backend-standards` + `security-iam-secrets` + `security-data-encryption` + `security-operations` + `security-code-dependencies`
 
 **Reading any frontend file** (`frontend/**/*`):
-- Always loaded: `ASU-CIC-architectural-standards` + `security-compliance`
+- Always loaded: `ASU-CIC-architectural-standards` + `check-implemented-features` + `security-compliance`
 - Frontend-specific: `frontend-core` + `frontend-styling` + `frontend-state-i18n` + `frontend-integration-api` + `frontend-integration-aws` + `frontend-integration-patterns`
 
 **Manual reference**: Use `#security-check-workflow.md` or `#security-scanning.md` to load on-demand

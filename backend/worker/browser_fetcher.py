@@ -44,7 +44,17 @@ class BrowserFetcher:
         except (ImportError, TypeError):
             self._crawler = AsyncWebCrawler(headless=True, verbose=False)
 
-        await self._crawler.__aenter__()
+        try:
+            await self._crawler.__aenter__()
+        except Exception as e:
+            error_msg = str(e)
+            if "Executable doesn't exist" in error_msg or "chromium" in error_msg.lower():
+                print(f"  [BROWSER] ERROR: Chromium browser not installed")
+                print(f"  [BROWSER] Please run: playwright install chromium")
+                print(f"  [BROWSER] Falling back to HTTP-only mode")
+                self._crawler = None
+                return
+            raise
 
         # Two configs: fast BFS (link discovery) and full scrape (content extraction)
         try:
@@ -95,6 +105,11 @@ class BrowserFetcher:
         """
         if not self._crawler:
             return None
+        
+        # Validate URL - skip template syntax
+        if "{{" in url or "}}" in url or "{%" in url or "%}" in url:
+            print(f"  [BROWSER] Skipping invalid URL with template syntax: {url[:80]}")
+            return None
 
         # Check cache first
         key = self._normalize_key(url)
@@ -122,6 +137,11 @@ class BrowserFetcher:
         """
         if not self._crawler:
             return (None, set())
+        
+        # Validate URL - skip template syntax
+        if "{{" in url or "}}" in url or "{%" in url or "%}" in url:
+            print(f"  [BROWSER] Skipping invalid URL with template syntax: {url[:80]}")
+            return (None, set())
 
         async with self._sem:
             try:
@@ -143,7 +163,8 @@ class BrowserFetcher:
                                 href = link_info.get("href", "")
                             elif isinstance(link_info, str):
                                 href = link_info
-                            if href and href.startswith("http"):
+                            # Filter out template syntax
+                            if href and href.startswith("http") and "{{" not in href and "}}" not in href:
                                 links.add(href.split("#")[0])
 
                 if links:
