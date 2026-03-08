@@ -79,14 +79,14 @@ Customer Email → SES → S3 (raw-emails/) → SQS (inboundQueue) → Lambda (r
 
 **Status**: ✅ Fully Implemented  
 **Location**: `backend/lib/backend-stack.ts` (lines 140-174), `backend/lambda/email-dispatch-service/index.py`  
-**Implemented Date**: 2026-03-07
+**Implemented Date**: 2026-03-08
 
 ### Description
-Lambda function that polls the outbound queue, sends draft review emails via SES, and writes FAQ records to S3.
+Lambda function that polls the outbound queue and sends draft review emails via SES to staff reviewers.
 
 ### Architecture Flow
 ```
-Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (faq-storage/)
+Response Generator → Outbound Queue → Lambda (email-dispatch-service) → SES (send to staff)
 ```
 
 ### Components
@@ -99,13 +99,10 @@ Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (
 - **Timeout**: 300 seconds
 - **Memory**: 256 MB
 - **IAM Permissions**:
-  - Write to S3 `faq-storage/*`
   - Send email via SES (scoped to `outboundEmailAddress` and `staffReviewEmail`)
 
 #### 2. Handler Implementation
 - **Environment Variables**:
-  - `S3_BUCKET_NAME`: Target bucket for FAQ storage
-  - `FAQ_STORAGE_PREFIX`: S3 prefix (`faq-storage/`)
   - `OUTBOUND_EMAIL_ADDRESS`: SES sender address
   - `STAFF_REVIEW_EMAIL`: Staff reviewer recipient address
 - **Features**:
@@ -113,8 +110,6 @@ Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (
   - Composes draft review email with `[AI DRAFT]` subject prefix
   - Includes original inquiry, customer email, and AI-generated draft
   - Sends email via SES to staff reviewer
-  - Writes FAQ analytics record to S3 (PII excluded)
-  - Date-partitioned S3 storage for Athena queries
   - Structured CloudWatch logging (no PII)
   - Error handling with SQS retry logic
 
@@ -126,15 +121,7 @@ Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (
 - **Retention**: 4 days
 - **Dead Letter Queue**: `kcmo-outbound-dlq` (14 days retention, max 3 retries)
 
-#### 4. S3 Storage
-- **Bucket**: `chatbotBucket`
-- **Prefix**: `faq-storage/`
-- **Purpose**: Stores FAQ analytics data (query + response records, no PII)
-- **Partitioning**: Date-partitioned (`year=YYYY/month=MM/day=DD/`)
-- **Encryption**: SSE-AES256 (server-side encryption)
-- **Format**: JSON records per email
-
-#### 5. Email Format
+#### 4. Email Format
 - **Subject**: `[AI DRAFT] Re: {original_subject}`
 - **Body Sections**:
   - Original inquiry (from, subject, body)
@@ -148,9 +135,7 @@ Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (
 - **Staff Review Email**: Set via CDK context `staffReviewEmail` (default: `staff-review@yourdomain.com`)
 
 ### Security Features
-- ✅ PII excluded from FAQ records (sender email not stored)
 - ✅ PII redacted from CloudWatch logs
-- ✅ Server-side encryption on S3 writes
 - ✅ IAM least privilege (scoped to specific resources)
 - ✅ Environment variable validation at startup
 
@@ -158,6 +143,8 @@ Outbound Queue → Lambda (email-dispatch-service) → SES (send email) → S3 (
 - ❌ HTML email templates (uses plain text)
 - ❌ Email attachments forwarding
 - ❌ Custom email styling
+- ❌ FAQ storage to S3
+- ❌ Analytics data collection
 
 ---
 
@@ -220,44 +207,6 @@ Lambda function triggered by EventBridge cron schedule to sync Bedrock Knowledge
 
 ### Configuration
 - **Sync Schedule**: Set via CDK context `kbSyncSchedule` (default: `cron(0 2 * * ? *)`)
-
----
-
-## Glue Data Catalog & Athena
-
-**Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 210-270)  
-**Implemented Date**: [Pre-existing in codebase]
-
-### Description
-AWS Glue Data Catalog and Athena workgroup for querying FAQ analytics data stored in S3.
-
-### Components
-
-#### 1. Glue Database
-- **Name**: `kcmo_chatbot_faq`
-- **Purpose**: Data catalog for FAQ analytics
-
-#### 2. Glue Table
-- **Name**: `faq_storage`
-- **Type**: EXTERNAL_TABLE
-- **Format**: JSON
-- **Partitioning**: Date-partitioned (year, month, day) with partition projection
-- **Schema**:
-  - `email_id` (string)
-  - `subject` (string)
-  - `query_text` (string)
-  - `draft_response` (string)
-  - `detected_language` (string)
-  - `confidence_score` (double)
-  - `has_attachments` (boolean)
-  - `dispatched_at` (string)
-
-#### 3. Athena Workgroup
-- **Name**: `kcmo-chatbot-faq`
-- **Results Location**: `s3://${chatbotBucket}/athena-results/`
-- **Encryption**: SSE-S3
-- **CloudWatch Metrics**: Enabled
 
 ---
 
