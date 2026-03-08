@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import { Aspects, RemovalPolicy, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as s3n from 'aws-cdk-lib/aws-s3-notifications';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
@@ -96,6 +97,18 @@ export class BackendStack extends cdk.Stack {
         maxReceiveCount: 3,
       },
     });
+
+    // ================================================================
+    // S3 Event Notifications — Email Ingestion Pipeline
+    // ================================================================
+    // ADR: S3 notification triggers SQS instead of SES direct action
+    // Rationale: S3 notifications provide object metadata (key, size, etag) automatically
+    // Alternative: SES direct to SQS (rejected - requires manual metadata extraction)
+    chatbotBucket.addEventNotification(
+      s3.EventType.OBJECT_CREATED,
+      new s3n.SqsDestination(inboundQueue),
+      { prefix: 'raw-emails/' }
+    );
 
 
     // ================================================================
@@ -318,8 +331,8 @@ export class BackendStack extends cdk.Stack {
       receiptRuleSetName: 'kcmo-chatbot-rules',
     });
 
-    // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/ + SQS InboundQueue
-    // Note: SES writes to S3 and sends notification to SQS in parallel
+    // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/
+    // S3 event notification (configured above) triggers SQS when email arrives
     ruleSet.addRule('InboundInquiryRule', {
       recipients: [inboundEmailAddress],
       actions: [
@@ -330,16 +343,6 @@ export class BackendStack extends cdk.Stack {
       ],
       scanEnabled: true,
     });
-    
-    // Grant SQS permission to receive messages from SES
-    inboundQueue.addToResourcePolicy(new iam.PolicyStatement({
-      principals: [new iam.ServicePrincipal('ses.amazonaws.com')],
-      actions: ['sqs:SendMessage'],
-      resources: [inboundQueue.queueArn],
-      conditions: {
-        StringEquals: { 'aws:SourceAccount': this.account },
-      },
-    }));
 
     // Rule 2: Outbound_Response_Address (retraining inbox) → S3 approved-responses/
     // Staff CC this address when sending approved replies; SES captures and stores for KB retraining

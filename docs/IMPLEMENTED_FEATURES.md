@@ -15,7 +15,7 @@ Complete email ingestion pipeline that receives customer emails via AWS SES, sto
 
 ### Architecture Flow
 ```
-Customer Email → SES → S3 (raw-emails/) → SQS (inboundQueue) → Lambda (response-generator)
+Customer Email → SES → S3 (raw-emails/) → S3 Notification → SQS (inboundQueue) → Lambda (response-generator)
 ```
 
 ### Components
@@ -29,7 +29,6 @@ Customer Email → SES → S3 (raw-emails/) → SQS (inboundQueue) → Lambda (r
 - **Recipients**: Configured via `inboundEmailAddress` context variable
 - **Actions**:
   1. **S3 Action**: Stores raw email in `chatbotBucket` with prefix `raw-emails/`
-  2. **SQS Action**: Sends message to `inboundQueue`
 - **Spam Scanning**: Enabled (`scanEnabled: true`)
 
 #### 3. S3 Storage
@@ -37,16 +36,24 @@ Customer Email → SES → S3 (raw-emails/) → SQS (inboundQueue) → Lambda (r
 - **Prefix**: `raw-emails/`
 - **Encryption**: SSE-S3 (AWS managed keys)
 - **Security**: Block all public access, enforce SSL, versioned
+- **Event Notification**: Triggers SQS on OBJECT_CREATED events
 
-#### 4. SQS Queue
+#### 4. S3 Event Notification
+- **Event Type**: OBJECT_CREATED (all create events)
+- **Prefix Filter**: `raw-emails/`
+- **Destination**: `inboundQueue` (SQS)
+- **Purpose**: Automatically notifies SQS when SES writes email to S3
+
+#### 5. SQS Queue
 - **Queue Name**: `kcmo-inbound-queue`
 - **Type**: Standard (not FIFO)
 - **Encryption**: SQS_MANAGED
 - **Visibility Timeout**: 300 seconds (5 minutes)
 - **Retention**: 4 days
 - **Dead Letter Queue**: `kcmo-inbound-dlq` (14 days retention, max 3 retries)
+- **Trigger Source**: S3 event notifications (not SES direct)
 
-#### 5. Lambda Function: Response Generator
+#### 6. Lambda Function: Response Generator
 - **Function Name**: `kcmo-response-generator`
 - **Trigger**: Polls `inboundQueue` (batch size: 1)
 - **Status**: ⚠️ Infrastructure complete, handler logic is stub
