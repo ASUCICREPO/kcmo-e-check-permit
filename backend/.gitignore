@@ -1,1 +1,11 @@
 node_modules
+
+# TypeScript build output
+*.js
+*.d.ts
+!jest.config.js
+!bin/*.js
+
+# CDK output
+cdk.out/
+.cdk.staging/
