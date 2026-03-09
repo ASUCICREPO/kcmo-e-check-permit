@@ -4,246 +4,104 @@ This document tracks all features that have been fully implemented in the codeba
 
 ---
 
-## Email Ingestion Pipeline
+## Backend Stack
 
 **Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 176-195)  
+**Location**: `backend/lib/backend-stack.ts`  
 **Implemented Date**: [Pre-existing in codebase]
 
-### Description
-Complete email ingestion pipeline that receives customer emails via AWS SES, stores them in S3, and queues them for processing in SQS.
+### What This Stack Manages
+- S3 bucket (all prefixes: `raw-emails/`, `approved-responses/`, `kb-documents/`)
+- Bedrock Knowledge Base with OpenSearch Serverless vector store
+- KB Sync Lambda (syncs KB data sources on cron schedule)
+- Response Generator Lambda (polls inbound queue, writes to outbound queue)
+
+### Key Resources
+
+**S3 Bucket**: `kcmo-chatbot-${account}-${region}`
+- Block public access, enforce SSL, versioned, SSE-S3 encryption
+- Removal policy: DESTROY (for PoC/dev)
+
+**Bedrock Knowledge Base**: `kcmo-chatbot-kb`
+- Vector store: OpenSearch Serverless
+- Data sources: `kb-documents/`, `approved-responses/`
+- Embedding model: Amazon Titan Embed Text v2
+
+**KB Sync Lambda**: `kcmo-kb-sync-service`
+- Trigger: EventBridge cron (default: 2 AM daily)
+- Syncs both KB data sources
+
+**Response Generator Lambda**: `kcmo-response-generator`
+- Runtime: Python 3.12, 512 MB, 300s timeout
+- Trigger: Polls inbound queue from Email Ingestion & Outbound Stack
+- Output: Writes to outbound queue in Email Ingestion & Outbound Stack
+- Status: ⚠️ Infrastructure complete, handler is stub
+
+### Configuration
+- `bedrockModelId`: Bedrock model for response generation
+- `bedrockEmbeddingModelArn`: Embedding model for KB
+- `kbSyncSchedule`: Cron schedule for KB sync
+
+---
+
+## Email Ingestion & Outbound Stack
+
+**Status**: ✅ Fully Implemented  
+**Location**: `backend/lib/email-ingestion-outbound-stack.ts`  
+**Implemented Date**: 2026-03-09
+
+### What This Stack Manages
+- Inbound SQS queue (receives S3 notifications)
+- Outbound SQS queue (receives from Response Generator)
+- S3 event notifications (raw-emails/ → Inbound SQS)
+- Email Dispatch Lambda (polls outbound queue, sends via SES)
+- SES receipt rules (inbound emails, approved responses)
 
 ### Architecture Flow
 ```
-Customer Email → SES → S3 (raw-emails/) → S3 Notification → SQS (inboundQueue) → Lambda (response-generator)
+Customer Email → SES → S3 → S3 Notification → Inbound SQS → Response Generator → Outbound SQS → Email Dispatch → SES (staff)
 ```
 
-### Components
+### Key Resources
 
-#### 1. SES Receipt Rule Set
-- **Rule Set Name**: `kcmo-chatbot-rules`
-- **Status**: Must be set as active in AWS Console after deployment
-- **Regions**: Only available in us-east-1, us-west-2, eu-west-1
+**Inbound SQS Queue**: `kcmo-inbound-queue`
+- Encryption: SQS_MANAGED, 300s visibility, 4 days retention
+- DLQ: `kcmo-inbound-dlq` (14 days, max 3 retries)
+- Trigger source: S3 event notifications
 
-#### 2. SES Receipt Rule: InboundInquiryRule
-- **Recipients**: Configured via `inboundEmailAddress` context variable
-- **Actions**:
-  1. **S3 Action**: Stores raw email in `chatbotBucket` with prefix `raw-emails/`
-- **Spam Scanning**: Enabled (`scanEnabled: true`)
+**Outbound SQS Queue**: `kcmo-outbound-queue`
+- Encryption: SQS_MANAGED, 300s visibility, 4 days retention
+- DLQ: `kcmo-outbound-dlq` (14 days, max 3 retries)
+- Trigger source: Response Generator Lambda
 
-#### 3. S3 Storage
-- **Bucket**: `chatbotBucket` (`kcmo-chatbot-${account}-${region}`)
-- **Prefix**: `raw-emails/`
-- **Encryption**: SSE-S3 (AWS managed keys)
-- **Security**: Block all public access, enforce SSL, versioned
-- **Event Notification**: Triggers SQS on OBJECT_CREATED events
+**S3 Event Notification**
+- Event: OBJECT_CREATED on `raw-emails/` prefix
+- Destination: Inbound SQS queue
 
-#### 4. S3 Event Notification
-- **Event Type**: OBJECT_CREATED (all create events)
-- **Prefix Filter**: `raw-emails/`
-- **Destination**: `inboundQueue` (SQS)
-- **Purpose**: Automatically notifies SQS when SES writes email to S3
+**Email Dispatch Lambda**: `kcmo-email-dispatch-service`
+- Runtime: Python 3.12, 256 MB, 300s timeout
+- Trigger: Polls outbound queue (batch size: 1)
+- Handler: `backend/lambda/email-dispatch-service/index.py`
+- Sends draft review emails to staff via SES
+- Email subject: `[AI DRAFT] For: {original_sender}`
 
-#### 5. SQS Queue
-- **Queue Name**: `kcmo-inbound-queue`
-- **Type**: Standard (not FIFO)
-- **Encryption**: SQS_MANAGED
-- **Visibility Timeout**: 300 seconds (5 minutes)
-- **Retention**: 4 days
-- **Dead Letter Queue**: `kcmo-inbound-dlq` (14 days retention, max 3 retries)
-- **Trigger Source**: S3 event notifications (not SES direct)
-
-#### 6. Lambda Function: Response Generator
-- **Function Name**: `kcmo-response-generator`
-- **Trigger**: Polls `inboundQueue` (batch size: 1)
-- **Status**: ⚠️ Infrastructure complete, handler logic is stub
-- **IAM Permissions**:
-  - Read from S3 `raw-emails/*`
-  - Send messages to `outboundQueue`
-  - Retrieve from Bedrock Knowledge Base
-  - Invoke Bedrock model
+**SES Receipt Rules**: `kcmo-chatbot-rules`
+- `InboundInquiryRule`: Customer emails → S3 `raw-emails/`
+- `ApprovedResponseRule`: Staff CC emails → S3 `approved-responses/`
+- Must be set as active in AWS Console after deployment
+- Available regions: us-east-1, us-west-2, eu-west-1
 
 ### Configuration
-- **Inbound Email Address**: Set via CDK context `inboundEmailAddress` (default: `inquiries@yourdomain.com`)
-- **S3 Bucket**: Automatically named `kcmo-chatbot-${account}-${region}`
-- **Queue Names**: Fixed as `kcmo-inbound-queue` and `kcmo-inbound-dlq`
+- `inboundEmailAddress`: Customer inquiry email address
+- `outboundEmailAddress`: Staff CC address for approved responses
+- `staffReviewEmail`: Staff reviewer recipient for draft emails
 
-### What's NOT Included
-- ❌ FIFO queue ordering (uses standard queue)
-- ❌ Email metadata extraction to S3 object tags
-- ❌ S3 lifecycle policies for Glacier transition
-- ❌ EventBridge integration
-- ❌ Response generator Lambda handler implementation (stub only)
+### Stack Props
+- `chatbotBucket`: S3 bucket reference (from Backend Stack)
 
-### Related Components
-- **Outbound Pipeline**: Email dispatch service (also implemented, stub handler)
-- **Knowledge Base**: Bedrock KB for response generation
-- **Approved Responses**: Separate SES rule for staff-approved responses
-
----
-
-## Email Dispatch Service
-
-**Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 140-174), `backend/lambda/email-dispatch-service/index.py`  
-**Implemented Date**: 2026-03-08
-
-### Description
-Lambda function that polls the outbound queue and sends draft review emails via SES to staff reviewers.
-
-### Architecture Flow
-```
-Response Generator → Outbound Queue → Lambda (email-dispatch-service) → SES (send to staff)
-```
-
-### Components
-
-#### 1. Lambda Function: Email Dispatch Service
-- **Function Name**: `kcmo-email-dispatch-service`
-- **Trigger**: Polls `outboundQueue` (batch size: 1)
-- **Runtime**: Python 3.12
-- **Handler**: `index.lambda_handler`
-- **Timeout**: 300 seconds
-- **Memory**: 256 MB
-- **IAM Permissions**:
-  - Send email via SES (scoped to `outboundEmailAddress` and `staffReviewEmail`)
-
-#### 2. Handler Implementation
-- **Environment Variables**:
-  - `OUTBOUND_EMAIL_ADDRESS`: SES sender address
-  - `STAFF_REVIEW_EMAIL`: Staff reviewer recipient address
-- **Features**:
-  - Polls SQS outbound queue for draft email metadata
-  - Composes draft review email with `[AI DRAFT]` subject prefix
-  - Includes original inquiry, customer email, and AI-generated draft
-  - Sends email via SES to staff reviewer
-  - Structured CloudWatch logging (no PII)
-  - Error handling with SQS retry logic
-
-#### 3. SQS Queue
-- **Queue Name**: `kcmo-outbound-queue`
-- **Type**: Standard (not FIFO)
-- **Encryption**: SQS_MANAGED
-- **Visibility Timeout**: 300 seconds (5 minutes)
-- **Retention**: 4 days
-- **Dead Letter Queue**: `kcmo-outbound-dlq` (14 days retention, max 3 retries)
-
-#### 4. Email Format
-- **Subject**: `[AI DRAFT] Re: {original_subject}`
-- **Body Sections**:
-  - Original inquiry (from, subject, body)
-  - Attachment notice (if applicable)
-  - AI-generated draft response
-  - Instructions for staff reviewer
-  - Retraining CC instruction
-
-### Configuration
-- **Outbound Email Address**: Set via CDK context `outboundEmailAddress` (default: `noreply@yourdomain.com`)
-- **Staff Review Email**: Set via CDK context `staffReviewEmail` (default: `staff-review@yourdomain.com`)
-
-### Security Features
-- ✅ PII redacted from CloudWatch logs
-- ✅ IAM least privilege (scoped to specific resources)
-- ✅ Environment variable validation at startup
-
-### What's NOT Included
-- ❌ HTML email templates (uses plain text)
-- ❌ Email attachments forwarding
-- ❌ Custom email styling
-- ❌ FAQ storage to S3
-- ❌ Analytics data collection
-
----
-
-## Bedrock Knowledge Base
-
-**Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 90-138)  
-**Implemented Date**: [Pre-existing in codebase]
-
-### Description
-Amazon Bedrock Knowledge Base with OpenSearch Serverless vector store, configured with two data sources for document retrieval.
-
-### Components
-
-#### 1. Knowledge Base
-- **Name**: `kcmo-chatbot-kb`
-- **Type**: VECTOR
-- **Embedding Model**: Amazon Titan Embed Text v2 (configurable via `bedrockEmbeddingModelArn`)
-- **Vector Store**: OpenSearch Serverless
-  - Collection ARN: `arn:aws:aoss:${region}:${account}:collection/kcmo-chatbot-kb`
-  - Index Name: `kcmo-kb-index`
-  - Field Mapping: `embedding`, `text`, `metadata`
-
-#### 2. Data Sources
-1. **kb-documents**: S3 prefix `kb-documents/` (planning documents, FAQs)
-2. **approved-responses**: S3 prefix `approved-responses/` (staff-approved email responses)
-
-#### 3. IAM Role
-- **Service Principal**: `bedrock.amazonaws.com`
-- **Permissions**:
-  - Read from S3 prefixes: `kb-documents/*`, `approved-responses/*`
-  - Invoke embedding model
-
-### Configuration
-- **Embedding Model ARN**: Set via CDK context `bedrockEmbeddingModelArn`
-- **Default**: `arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0`
-
----
-
-## KB Sync Service
-
-**Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 176-195)  
-**Implemented Date**: [Pre-existing in codebase]
-
-### Description
-Lambda function triggered by EventBridge cron schedule to sync Bedrock Knowledge Base data sources.
-
-### Components
-
-#### 1. Lambda Function: KB Sync Service
-- **Function Name**: `kcmo-kb-sync-service`
-- **Trigger**: EventBridge cron schedule (configurable)
-- **Default Schedule**: `cron(0 2 * * ? *)` (2 AM daily)
-- **IAM Permissions**: Start ingestion jobs on both KB data sources
-
-#### 2. EventBridge Rule
-- **Rule Name**: `kcmo-kb-sync-schedule`
-- **Schedule**: Configurable via CDK context `kbSyncSchedule`
-
-### Configuration
-- **Sync Schedule**: Set via CDK context `kbSyncSchedule` (default: `cron(0 2 * * ? *)`)
-
----
-
-## Approved Responses Ingestion
-
-**Status**: ✅ Fully Implemented  
-**Location**: `backend/lib/backend-stack.ts` (lines 196-209)  
-**Implemented Date**: [Pre-existing in codebase]
-
-### Description
-SES receipt rule that captures staff-approved email responses for KB retraining.
-
-### Architecture Flow
-```
-Staff CC Email → SES → S3 (approved-responses/) → KB Sync → Knowledge Base
-```
-
-### Components
-
-#### 1. SES Receipt Rule: ApprovedResponseRule
-- **Recipients**: Configured via `outboundEmailAddress` context variable
-- **Actions**:
-  1. **S3 Action**: Stores email in `chatbotBucket` with prefix `approved-responses/`
-- **Spam Scanning**: Enabled
-- **Purpose**: Staff CC this address when sending approved replies; SES captures and stores for KB retraining
-
-#### 2. S3 Storage
-- **Bucket**: `chatbotBucket`
-- **Prefix**: `approved-responses/`
-- **Integration**: Configured as Bedrock KB data source
+### Exported Resources
+- `inboundQueue`: Used by Response Generator Lambda
+- `outboundQueue`: Used by Response Generator Lambda
 
 ---
 
@@ -251,12 +109,10 @@ Staff CC Email → SES → S3 (approved-responses/) → KB Sync → Knowledge Ba
 
 When implementing new features:
 
-1. Add a new section with the feature name
+1. Add to the appropriate stack section (or create new section)
 2. Set status: ✅ Fully Implemented | ⚠️ Partial | 🚧 In Progress
-3. Document location in codebase
-4. Describe architecture flow
-5. List all components with configuration details
-6. Note what's NOT included (scope boundaries)
-7. Link related components
+3. List what the stack/feature manages (bullet points)
+4. Document key resources with essential details only
+5. Note configuration variables
 
 **Commit this file with your feature implementation** so teammates know what exists.
