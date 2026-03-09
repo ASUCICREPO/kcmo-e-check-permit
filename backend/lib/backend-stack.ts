@@ -231,9 +231,6 @@ export class BackendStack extends cdk.Stack {
       resources: [`${chatbotBucket.bucketArn}/raw-emails/*`],
     }));
 
-    // IAM: publish to outbound queue
-    outboundQueue.grantSendMessages(responseGeneratorFn);
-
     // IAM: Bedrock KB retrieve + Bedrock model invoke (scoped to specific model)
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['bedrock:Retrieve'],
@@ -243,6 +240,9 @@ export class BackendStack extends cdk.Stack {
       actions: ['bedrock:InvokeModel'],
       resources: [`arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`],
     }));
+    
+    // IAM: publish to outbound queue
+    outboundQueue.grantSendMessages(responseGeneratorFn);
 
     // ================================================================
     // Lambda — Email Dispatch Service
@@ -273,7 +273,7 @@ export class BackendStack extends cdk.Stack {
 
     // IAM: SES send email (scoped to verified identity)
     emailDispatchFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+      actions: ['ses:SendEmail'],
       resources: [
         `arn:aws:ses:${this.region}:${this.account}:identity/${outboundEmailAddress}`,
         `arn:aws:ses:${this.region}:${this.account}:identity/${staffReviewEmail}`,
