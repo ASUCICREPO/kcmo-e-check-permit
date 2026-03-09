@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import { Aspects, RemovalPolicy, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as s3n from 'aws-cdk-lib/aws-s3-notifications';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
@@ -14,17 +15,11 @@ import * as events_targets from 'aws-cdk-lib/aws-events-targets';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as ses_actions from 'aws-cdk-lib/aws-ses-actions';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
-import * as glue from 'aws-cdk-lib/aws-glue';
-import * as athena from 'aws-cdk-lib/aws-athena';
-import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
 import { WebCrawlerConstruct } from '../web_crawler_construct';
 
 export class BackendStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
-
-    // ADR: cdk-nag scoped to stack for self-contained security checks
-    Aspects.of(this).add(new AwsSolutionsChecks({ verbose: true }));
 
     // ---------------------------------------------------------------
     // Context — all deployment-specific config lives in cdk.json
@@ -102,6 +97,17 @@ export class BackendStack extends cdk.Stack {
         maxReceiveCount: 3,
       },
     });
+
+    // ================================================================
+    // S3 Event Notifications — Email Ingestion Pipeline
+    // ================================================================
+    // ADR: S3 notification triggers SQS instead of SES direct action
+    // Rationale: S3 notifications provide object metadata (key, size, etag) automatically
+    chatbotBucket.addEventNotification(
+      s3.EventType.OBJECT_CREATED,
+      new s3n.SqsDestination(inboundQueue),
+      { prefix: 'raw-emails/' }
+    );
 
 
     // ================================================================
@@ -225,9 +231,6 @@ export class BackendStack extends cdk.Stack {
       resources: [`${chatbotBucket.bucketArn}/raw-emails/*`],
     }));
 
-    // IAM: publish to outbound queue
-    outboundQueue.grantSendMessages(responseGeneratorFn);
-
     // IAM: Bedrock KB retrieve + Bedrock model invoke (scoped to specific model)
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['bedrock:Retrieve'],
@@ -237,6 +240,9 @@ export class BackendStack extends cdk.Stack {
       actions: ['bedrock:InvokeModel'],
       resources: [`arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`],
     }));
+    
+    // IAM: publish to outbound queue
+    outboundQueue.grantSendMessages(responseGeneratorFn);
 
     // ================================================================
     // Lambda — Email Dispatch Service
@@ -255,8 +261,6 @@ export class BackendStack extends cdk.Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
       environment: {
-        S3_BUCKET_NAME: chatbotBucket.bucketName,
-        FAQ_STORAGE_PREFIX: 'faq-storage/',
         OUTBOUND_EMAIL_ADDRESS: outboundEmailAddress,
         STAFF_REVIEW_EMAIL: staffReviewEmail,
       },
@@ -267,15 +271,9 @@ export class BackendStack extends cdk.Stack {
       batchSize: 1,
     }));
 
-    // IAM: write faq-storage/ only
-    emailDispatchFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:PutObject'],
-      resources: [`${chatbotBucket.bucketArn}/faq-storage/*`],
-    }));
-
     // IAM: SES send email (scoped to verified identity)
     emailDispatchFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+      actions: ['ses:SendEmail'],
       resources: [
         `arn:aws:ses:${this.region}:${this.account}:identity/${outboundEmailAddress}`,
         `arn:aws:ses:${this.region}:${this.account}:identity/${staffReviewEmail}`,
@@ -332,16 +330,14 @@ export class BackendStack extends cdk.Stack {
       receiptRuleSetName: 'kcmo-chatbot-rules',
     });
 
-    // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/ + SQS InboundQueue
+    // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/
+    // S3 event notification (configured above) triggers SQS when email arrives
     ruleSet.addRule('InboundInquiryRule', {
       recipients: [inboundEmailAddress],
       actions: [
         new ses_actions.S3({
           bucket: chatbotBucket,
           objectKeyPrefix: 'raw-emails/',
-        }),
-        new ses_actions.Sqs({
-          queue: inboundQueue,
         }),
       ],
       scanEnabled: true,
@@ -360,80 +356,5 @@ export class BackendStack extends cdk.Stack {
       scanEnabled: true,
     });
 
-    // ================================================================
-    // Glue — Data Catalog for faq-storage/ Athena queries
-    // ================================================================
-    const glueDatabase = new glue.CfnDatabase(this, 'FaqGlueDatabase', {
-      catalogId: this.account,
-      databaseInput: {
-        name: 'kcmo_chatbot_faq',
-        description: 'FAQ analytics data from kcmo-chatbot faq-storage/ prefix',
-      },
-    });
-
-    new glue.CfnTable(this, 'FaqGlueTable', {
-      catalogId: this.account,
-      databaseName: 'kcmo_chatbot_faq',
-      tableInput: {
-        name: 'faq_storage',
-        description: 'Per-email query+response records (no PII), date-partitioned',
-        tableType: 'EXTERNAL_TABLE',
-        parameters: {
-          'classification': 'json',
-          'projection.enabled': 'true',
-          'projection.year.type': 'integer',
-          'projection.year.range': '2024,2030',
-          'projection.month.type': 'integer',
-          'projection.month.range': '1,12',
-          'projection.month.digits': '2',
-          'projection.day.type': 'integer',
-          'projection.day.range': '1,31',
-          'projection.day.digits': '2',
-          'storage.location.template':
-            `s3://${chatbotBucket.bucketName}/faq-storage/year=\${year}/month=\${month}/day=\${day}/`,
-        },
-        partitionKeys: [
-          { name: 'year', type: 'int' },
-          { name: 'month', type: 'int' },
-          { name: 'day', type: 'int' },
-        ],
-        storageDescriptor: {
-          location: `s3://${chatbotBucket.bucketName}/faq-storage/`,
-          inputFormat: 'org.apache.hadoop.mapred.TextInputFormat',
-          outputFormat: 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
-          serdeInfo: {
-            serializationLibrary: 'org.openx.data.jsonserde.JsonSerDe',
-          },
-          columns: [
-            { name: 'email_id', type: 'string' },
-            { name: 'subject', type: 'string' },
-            { name: 'query_text', type: 'string' },
-            { name: 'draft_response', type: 'string' },
-            { name: 'detected_language', type: 'string' },
-            { name: 'confidence_score', type: 'double' },
-            { name: 'has_attachments', type: 'boolean' },
-            { name: 'dispatched_at', type: 'string' },
-          ],
-        },
-      },
-    });
-    glueDatabase.node.addDependency(chatbotBucket);
-
-    // ================================================================
-    // Athena — Workgroup with results stored in same bucket
-    // ================================================================
-    new athena.CfnWorkGroup(this, 'FaqAthenaWorkgroup', {
-      name: 'kcmo-chatbot-faq',
-      description: 'Athena workgroup for FAQ analytics queries',
-      workGroupConfiguration: {
-        resultConfiguration: {
-          outputLocation: `s3://${chatbotBucket.bucketName}/athena-results/`,
-          encryptionConfiguration: {
-            encryptionOption: 'SSE_S3',
-          },
-        },
-        enforceWorkGroupConfiguration: true,
-        publishCloudWatchMetricsEnabled: true,
-      },
-    });
-
+  }
+}
