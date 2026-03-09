@@ -103,7 +103,6 @@ export class BackendStack extends cdk.Stack {
     // ================================================================
     // ADR: S3 notification triggers SQS instead of SES direct action
     // Rationale: S3 notifications provide object metadata (key, size, etag) automatically
-    // Alternative: SES direct to SQS (rejected - requires manual metadata extraction)
     chatbotBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.SqsDestination(inboundQueue),
