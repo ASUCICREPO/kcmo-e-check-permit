@@ -1,21 +1,17 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as cdk from 'aws-cdk-lib';
-import { Aspects, RemovalPolicy, Duration } from 'aws-cdk-lib';
+import { RemovalPolicy, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
-import * as s3n from 'aws-cdk-lib/aws-s3-notifications';
-import * as sqs from 'aws-cdk-lib/aws-sqs';
-import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as events_targets from 'aws-cdk-lib/aws-events-targets';
-import * as ses from 'aws-cdk-lib/aws-ses';
-import * as ses_actions from 'aws-cdk-lib/aws-ses-actions';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
-import { WebCrawlerConstruct } from '../web_crawler_construct';
+import { EmailIngestionOutboundStack } from './email-ingestion-outbound-stack';
 
 export class BackendStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -25,20 +21,10 @@ export class BackendStack extends cdk.Stack {
     // Context — all deployment-specific config lives in cdk.json
     // Override at deploy time: cdk deploy -c inboundEmailAddress=...
     // ---------------------------------------------------------------
-    const inboundEmailAddress: string = this.node.tryGetContext('inboundEmailAddress');
-    const outboundEmailAddress: string = this.node.tryGetContext('outboundEmailAddress');
-    const staffReviewEmail: string = this.node.tryGetContext('staffReviewEmail');
-    const crawlerSeedUrl: string = this.node.tryGetContext('crawlerSeedUrl');
-    const crawlerScopeType: string = this.node.tryGetContext('crawlerScopeType') ?? 'host';
-    const crawlerMaxPages: number = this.node.tryGetContext('crawlerMaxPages') ?? 5000;
     const kbSyncSchedule: string = this.node.tryGetContext('kbSyncSchedule') ?? 'cron(0 2 * * ? *)';
     const bedrockModelId: string = this.node.tryGetContext('bedrockModelId') ?? 'anthropic.claude-3-sonnet-20240229-v1:0';
     const bedrockEmbeddingModelArn: string = this.node.tryGetContext('bedrockEmbeddingModelArn')
       ?? `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-text-v2:0`;
-
-    if (!inboundEmailAddress) throw new Error('Missing context: inboundEmailAddress');
-    if (!outboundEmailAddress) throw new Error('Missing context: outboundEmailAddress');
-    if (!staffReviewEmail) throw new Error('Missing context: staffReviewEmail');
 
     // ---------------------------------------------------------------
     // Lambda architecture — detect host to support ARM64 + x86_64 devs
@@ -60,55 +46,6 @@ export class BackendStack extends cdk.Stack {
       removalPolicy: RemovalPolicy.DESTROY,
       autoDeleteObjects: true,
     });
-
-    // ================================================================
-    // SQS — Inbound + Outbound queues with DLQs
-    // ================================================================
-    const inboundDlq = new sqs.Queue(this, 'InboundDLQ', {
-      queueName: 'kcmo-inbound-dlq',
-      encryption: sqs.QueueEncryption.SQS_MANAGED,
-      retentionPeriod: Duration.days(14),
-    });
-
-    const inboundQueue = new sqs.Queue(this, 'InboundQueue', {
-      queueName: 'kcmo-inbound-queue',
-      encryption: sqs.QueueEncryption.SQS_MANAGED,
-      visibilityTimeout: Duration.seconds(300),
-      retentionPeriod: Duration.days(4),
-      deadLetterQueue: {
-        queue: inboundDlq,
-        maxReceiveCount: 3,
-      },
-    });
-
-    const outboundDlq = new sqs.Queue(this, 'OutboundDLQ', {
-      queueName: 'kcmo-outbound-dlq',
-      encryption: sqs.QueueEncryption.SQS_MANAGED,
-      retentionPeriod: Duration.days(14),
-    });
-
-    const outboundQueue = new sqs.Queue(this, 'OutboundQueue', {
-      queueName: 'kcmo-outbound-queue',
-      encryption: sqs.QueueEncryption.SQS_MANAGED,
-      visibilityTimeout: Duration.seconds(300),
-      retentionPeriod: Duration.days(4),
-      deadLetterQueue: {
-        queue: outboundDlq,
-        maxReceiveCount: 3,
-      },
-    });
-
-    // ================================================================
-    // S3 Event Notifications — Email Ingestion Pipeline
-    // ================================================================
-    // ADR: S3 notification triggers SQS instead of SES direct action
-    // Rationale: S3 notifications provide object metadata (key, size, etag) automatically
-    chatbotBucket.addEventNotification(
-      s3.EventType.OBJECT_CREATED,
-      new s3n.SqsDestination(inboundQueue),
-      { prefix: 'raw-emails/' }
-    );
-
 
     // ================================================================
     // Bedrock Knowledge Base IAM Role
@@ -195,92 +132,6 @@ export class BackendStack extends cdk.Stack {
 
 
     // ================================================================
-    // Lambda — Response Generator
-    // ================================================================
-    const responseGeneratorFn = new lambda.Function(this, 'ResponseGenerator', {
-      functionName: 'kcmo-response-generator',
-      runtime: lambda.Runtime.PYTHON_3_12,
-      architecture: lambdaArch,
-      handler: 'index.lambda_handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'response-generator')),
-      timeout: Duration.seconds(300),
-      memorySize: 512,
-      logGroup: new logs.LogGroup(this, 'ResponseGeneratorLogs', {
-        logGroupName: '/kcmo-chatbot/response-generator',
-        retention: logs.RetentionDays.THREE_MONTHS,
-        removalPolicy: RemovalPolicy.DESTROY,
-      }),
-      environment: {
-        S3_BUCKET_NAME: chatbotBucket.bucketName,
-        RAW_EMAILS_PREFIX: 'raw-emails/',
-        OUTBOUND_QUEUE_URL: outboundQueue.queueUrl,
-        KNOWLEDGE_BASE_ID: knowledgeBase.attrKnowledgeBaseId,
-        BEDROCK_MODEL_ID: bedrockModelId,
-        BEDROCK_MODEL_ARN: `arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`,
-      },
-    });
-
-    // Trigger: poll InboundQueue
-    responseGeneratorFn.addEventSource(new lambda_event_sources.SqsEventSource(inboundQueue, {
-      batchSize: 1,
-    }));
-
-    // IAM: read raw-emails/ only
-    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'],
-      resources: [`${chatbotBucket.bucketArn}/raw-emails/*`],
-    }));
-
-    // IAM: Bedrock KB retrieve + Bedrock model invoke (scoped to specific model)
-    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['bedrock:Retrieve'],
-      resources: [knowledgeBase.attrKnowledgeBaseArn],
-    }));
-    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['bedrock:InvokeModel'],
-      resources: [`arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`],
-    }));
-    
-    // IAM: publish to outbound queue
-    outboundQueue.grantSendMessages(responseGeneratorFn);
-
-    // ================================================================
-    // Lambda — Email Dispatch Service
-    // ================================================================
-    const emailDispatchFn = new lambda.Function(this, 'EmailDispatchService', {
-      functionName: 'kcmo-email-dispatch-service',
-      runtime: lambda.Runtime.PYTHON_3_12,
-      architecture: lambdaArch,
-      handler: 'index.lambda_handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'email-dispatch-service')),
-      timeout: Duration.seconds(300),
-      memorySize: 256,
-      logGroup: new logs.LogGroup(this, 'EmailDispatchLogs', {
-        logGroupName: '/kcmo-chatbot/email-dispatch',
-        retention: logs.RetentionDays.THREE_MONTHS,
-        removalPolicy: RemovalPolicy.DESTROY,
-      }),
-      environment: {
-        OUTBOUND_EMAIL_ADDRESS: outboundEmailAddress,
-        STAFF_REVIEW_EMAIL: staffReviewEmail,
-      },
-    });
-
-    // Trigger: poll OutboundQueue
-    emailDispatchFn.addEventSource(new lambda_event_sources.SqsEventSource(outboundQueue, {
-      batchSize: 1,
-    }));
-
-    // IAM: SES send email (scoped to verified identity)
-    emailDispatchFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['ses:SendEmail'],
-      resources: [
-        `arn:aws:ses:${this.region}:${this.account}:identity/${outboundEmailAddress}`,
-        `arn:aws:ses:${this.region}:${this.account}:identity/${staffReviewEmail}`,
-      ],
-    }));
-
-    // ================================================================
     // Lambda — KB Sync Service
     // ================================================================
     const kbSyncFn = new lambda.Function(this, 'KBSyncService', {
@@ -321,40 +172,61 @@ export class BackendStack extends cdk.Stack {
     kbSyncRule.addTarget(new events_targets.LambdaFunction(kbSyncFn));
 
     // ================================================================
-    // SES — Receipt Rules
-    // SES inbound only available in us-east-1, us-west-2, eu-west-1
+    // Email Ingestion & Outbound Stack
     // ================================================================
-
-    // Rule set (must be set as active in the console after deploy)
-    const ruleSet = new ses.ReceiptRuleSet(this, 'ChatbotRuleSet', {
-      receiptRuleSetName: 'kcmo-chatbot-rules',
+    const emailStack = new EmailIngestionOutboundStack(this, 'EmailIngestionOutbound', {
+      chatbotBucket: chatbotBucket,
     });
 
-    // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/
-    // S3 event notification (configured above) triggers SQS when email arrives
-    ruleSet.addRule('InboundInquiryRule', {
-      recipients: [inboundEmailAddress],
-      actions: [
-        new ses_actions.S3({
-          bucket: chatbotBucket,
-          objectKeyPrefix: 'raw-emails/',
-        }),
-      ],
-      scanEnabled: true,
+    // ================================================================
+    // Lambda — Response Generator
+    // ================================================================
+    const responseGeneratorFn = new lambda.Function(this, 'ResponseGenerator', {
+      functionName: 'kcmo-response-generator',
+      runtime: lambda.Runtime.PYTHON_3_12,
+      architecture: lambdaArch,
+      handler: 'index.lambda_handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'response-generator')),
+      timeout: Duration.seconds(300),
+      memorySize: 512,
+      logGroup: new logs.LogGroup(this, 'ResponseGeneratorLogs', {
+        logGroupName: '/kcmo-chatbot/response-generator',
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+      environment: {
+        S3_BUCKET_NAME: chatbotBucket.bucketName,
+        RAW_EMAILS_PREFIX: 'raw-emails/',
+        OUTBOUND_QUEUE_URL: emailStack.outboundQueue.queueUrl,
+        KNOWLEDGE_BASE_ID: knowledgeBase.attrKnowledgeBaseId,
+        BEDROCK_MODEL_ID: bedrockModelId,
+        BEDROCK_MODEL_ARN: `arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`,
+      },
     });
 
-    // Rule 2: Outbound_Response_Address (retraining inbox) → S3 approved-responses/
-    // Staff CC this address when sending approved replies; SES captures and stores for KB retraining
-    ruleSet.addRule('ApprovedResponseRule', {
-      recipients: [outboundEmailAddress],
-      actions: [
-        new ses_actions.S3({
-          bucket: chatbotBucket,
-          objectKeyPrefix: 'approved-responses/',
-        }),
-      ],
-      scanEnabled: true,
-    });
+    // Trigger: poll InboundQueue from email stack
+    responseGeneratorFn.addEventSource(new lambda_event_sources.SqsEventSource(emailStack.inboundQueue, {
+      batchSize: 1,
+    }));
+
+    // IAM: read raw-emails/ only
+    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [`${chatbotBucket.bucketArn}/raw-emails/*`],
+    }));
+
+    // IAM: Bedrock KB retrieve + Bedrock model invoke (scoped to specific model)
+    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:Retrieve'],
+      resources: [knowledgeBase.attrKnowledgeBaseArn],
+    }));
+    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:InvokeModel'],
+      resources: [`arn:aws:bedrock:${this.region}::foundation-model/${bedrockModelId}`],
+    }));
+    
+    // IAM: publish to outbound queue
+    emailStack.outboundQueue.grantSendMessages(responseGeneratorFn);
 
   }
 }
