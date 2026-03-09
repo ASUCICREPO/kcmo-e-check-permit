@@ -65,7 +65,7 @@ export class BackendStack extends cdk.Stack {
       resources: [
         chatbotBucket.bucketArn,
         `${chatbotBucket.bucketArn}/kb-documents/*`,
-        `${chatbotBucket.bucketArn}/approved-responses/*`,
+        `${chatbotBucket.bucketArn}/admin-responses/*`,
       ],
     }));
 
@@ -117,15 +117,15 @@ export class BackendStack extends cdk.Stack {
       },
     });
 
-    // Data source 2: approved-responses/
-    const approvedResponsesDataSource = new bedrock.CfnDataSource(this, 'ApprovedResponsesDataSource', {
+    // Data source 2: admin-responses/
+    const adminResponsesDataSource = new bedrock.CfnDataSource(this, 'AdminResponsesDataSource', {
       knowledgeBaseId: knowledgeBase.attrKnowledgeBaseId,
-      name: 'approved-responses',
+      name: 'admin-responses',
       dataSourceConfiguration: {
         type: 'S3',
         s3Configuration: {
           bucketArn: chatbotBucket.bucketArn,
-          inclusionPrefixes: ['approved-responses/'],
+          inclusionPrefixes: ['admin-responses/'],
         },
       },
     });
@@ -150,7 +150,7 @@ export class BackendStack extends cdk.Stack {
       environment: {
         KNOWLEDGE_BASE_ID: knowledgeBase.attrKnowledgeBaseId,
         KB_DOCUMENTS_DATA_SOURCE_ID: kbDocumentsDataSource.attrDataSourceId,
-        APPROVED_RESPONSES_DATA_SOURCE_ID: approvedResponsesDataSource.attrDataSourceId,
+        ADMIN_RESPONSES_DATA_SOURCE_ID: adminResponsesDataSource.attrDataSourceId,
       },
     });
 

@@ -151,14 +151,14 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
       scanEnabled: true,
     });
 
-    // Rule 2: Outbound_Response_Address (retraining inbox) → S3 approved-responses/
-    // Staff CC this address when sending approved replies; SES captures and stores for KB retraining
-    ruleSet.addRule('ApprovedResponseRule', {
+    // Rule 2: Outbound_Response_Address (retraining inbox) → S3 Admin-responses/
+    // Staff CC this address when sending Admin replies; SES captures and stores for KB retraining
+    ruleSet.addRule('AdminResponseRule', {
       recipients: [outboundEmailAddress],
       actions: [
         new ses_actions.S3({
           bucket: props.chatbotBucket,
-          objectKeyPrefix: 'approved-responses/',
+          objectKeyPrefix: 'admin-responses/',
         }),
       ],
       scanEnabled: true,

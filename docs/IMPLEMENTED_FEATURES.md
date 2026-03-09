@@ -11,7 +11,7 @@ This document tracks all features that have been fully implemented in the codeba
 **Implemented Date**: [Pre-existing in codebase]
 
 ### What This Stack Manages
-- S3 bucket (all prefixes: `raw-emails/`, `approved-responses/`, `kb-documents/`)
+- S3 bucket (all prefixes: `raw-emails/`, `admin-responses/`, `kb-documents/`)
 - Bedrock Knowledge Base with OpenSearch Serverless vector store
 - KB Sync Lambda (syncs KB data sources on cron schedule)
 - Response Generator Lambda (polls inbound queue, writes to outbound queue)
@@ -24,7 +24,7 @@ This document tracks all features that have been fully implemented in the codeba
 
 **Bedrock Knowledge Base**: `kcmo-chatbot-kb`
 - Vector store: OpenSearch Serverless
-- Data sources: `kb-documents/`, `approved-responses/`
+- Data sources: `kb-documents/`, `admin-responses/`
 - Embedding model: Amazon Titan Embed Text v2
 
 **KB Sync Lambda**: `kcmo-kb-sync-service`
@@ -87,7 +87,7 @@ Customer Email → SES → S3 → S3 Notification → Inbound SQS → Response G
 
 **SES Receipt Rules**: `kcmo-chatbot-rules`
 - `InboundInquiryRule`: Customer emails → S3 `raw-emails/`
-- `ApprovedResponseRule`: Staff CC emails → S3 `approved-responses/`
+- `AdminResponseRule`: Staff CC emails → S3 `admin-responses/`
 - Must be set as active in AWS Console after deployment
 - Available regions: us-east-1, us-west-2, eu-west-1
 

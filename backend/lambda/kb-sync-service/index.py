@@ -1,7 +1,7 @@
 """
 KB Sync Service Lambda
 Triggered by EventBridge cron. Calls Bedrock StartIngestionJob
-for both kb-documents/ and approved-responses/ data sources.
+for both kb-documents/ and admin-responses/ data sources.
 """
 import json
 import os
