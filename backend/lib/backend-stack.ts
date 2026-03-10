@@ -12,6 +12,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
 import { EmailIngestionOutboundStack } from './email-ingestion-outbound-stack';
+import { CrawlerStack } from './crawler-stack';
 
 export class BackendStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -176,6 +177,14 @@ export class BackendStack extends cdk.Stack {
     // ================================================================
     const emailStack = new EmailIngestionOutboundStack(this, 'EmailIngestionOutbound', {
       chatbotBucket: chatbotBucket,
+    });
+
+    // ================================================================
+    // Crawler Stack — ECS Fargate web crawler + EventBridge weekly trigger
+    // Writes crawled docs to chatbotBucket/kb-documents/
+    // ================================================================
+    new CrawlerStack(this, 'Crawler', {
+      kbBucket: chatbotBucket,
     });
 
     // ================================================================
