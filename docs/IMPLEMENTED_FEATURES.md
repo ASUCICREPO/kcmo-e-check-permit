@@ -4,6 +4,35 @@ This document tracks all features that have been fully implemented in the codeba
 
 ---
 
+## Shared Resources Stack
+
+**Status**: ✅ Fully Implemented  
+**Location**: `backend/lib/shared-resources-stack.ts`  
+**Implemented Date**: 2026-03-09 (refactored to .env config 2026-03-17)
+
+### What This Stack Manages
+- Single shared S3 bucket used by all other stacks
+
+### Key Resources
+
+**S3 Bucket**: `{BUCKET_NAME_PREFIX}-${account}-${region}`
+- Block public access, enforce SSL, versioned, SSE-S3 encryption
+- Removal policy: DESTROY (for PoC/dev)
+- Prefixes: `raw-emails/`, `admin-responses/`, `kb-documents/`, `faq-storage/`, `athena-results/`
+
+### .env-Driven Configuration
+- `BUCKET_NAME_PREFIX`: Bucket name prefix (default: `kcmo-chatbot`)
+
+### Stack Props
+- `sharedConfig`: Typed `SharedConfig` object built in `bin/backend.ts` from `.env`
+
+### Exported Resources
+- `chatbotBucket`: Used by Email, Crawler, and KB stacks
+- `KcmoChatbotBucketArn`: CloudFormation export
+- `KcmoChatbotBucketName`: CloudFormation export
+
+---
+
 ## Backend Stack
 
 **Status**: ✅ Fully Implemented  
@@ -96,8 +125,21 @@ Customer Email → SES → S3 → S3 Notification → Inbound SQS → Response G
 - `outboundEmailAddress`: Staff CC address for approved responses
 - `staffReviewEmail`: Staff reviewer recipient for draft emails
 
+### .env-Driven Configuration (added 2026-03-17)
+All tuneable values are read from `backend/.env` via `dotenv` in `bin/backend.ts` and passed into the stack via `EmailConfig` props. See `backend/.env.example` for the full list with defaults.
+
+**Required** (no defaults — deploy fails without these):
+- `INBOUND_EMAIL_ADDRESS`, `OUTBOUND_EMAIL_ADDRESS`, `STAFF_REVIEW_EMAIL`
+
+**Optional** (uncomment in `.env` to override defaults):
+- SQS: queue names, visibility timeout, retention days, DLQ max receive count
+- Lambda: function name, timeout, memory, batch size
+- Logging: log group name, retention days
+- SES: rule set name, S3 key prefixes for raw emails and admin responses
+
 ### Stack Props
-- `chatbotBucket`: S3 bucket reference (from Backend Stack)
+- `chatbotBucket`: S3 bucket reference (from Shared Resources Stack)
+- `emailConfig`: Typed `EmailConfig` object built in `bin/backend.ts` from `.env`
 
 ### Exported Resources
 - `inboundQueue`: Used by Response Generator Lambda

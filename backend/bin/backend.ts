@@ -80,28 +80,6 @@ const emailConfig = {
   adminResponsePrefix: env('ADMIN_RESPONSE_PREFIX', 'admin-responses/'),
 };
 
-// ---------------------------------------------------------------
-// Crawler stack configuration
-// ---------------------------------------------------------------
-const crawlerConfig = {
-  seedUrl: env('CRAWLER_SEED_URL'),
-  scopeType: env('CRAWLER_SCOPE_TYPE', 'host'),
-  maxPages: envInt('CRAWLER_MAX_PAGES', 5000),
-  schedule: env('CRAWLER_SCHEDULE', 'cron(0 2 ? * SUN *)'),
-
-  clusterName: env('CRAWLER_CLUSTER_NAME', 'kcmo-web-crawler-cluster'),
-  taskCpu: envInt('CRAWLER_TASK_CPU', 1024),
-  taskMemoryMb: envInt('CRAWLER_TASK_MEMORY_MB', 2048),
-
-  vpcMaxAzs: envInt('CRAWLER_VPC_MAX_AZS', 2),
-  vpcCidrMask: envInt('CRAWLER_VPC_CIDR_MASK', 24),
-
-  logGroup: env('CRAWLER_LOG_GROUP', '/kcmo-chatbot/web-crawler'),
-  logRetentionDays: env('CRAWLER_LOG_RETENTION_DAYS', '30'),
-
-  s3Prefix: env('CRAWLER_S3_PREFIX', 'kb-documents/'),
-};
-
 // ================================================================
 // Shared Resources — S3 bucket used by all stacks
 // Deploy this first: cdk deploy KcmoChatbotSharedStack
@@ -134,7 +112,6 @@ emailStack.addDependency(sharedStack);
 const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
   env: cdkEnv,
   kbBucket: sharedStack.chatbotBucket,
-  crawlerConfig,
   description: 'KCMO Chatbot — ECS Fargate web crawler with EventBridge weekly trigger',
 });
 crawlerStack.addDependency(sharedStack);
