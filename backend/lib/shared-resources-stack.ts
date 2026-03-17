@@ -1,7 +1,16 @@
+// SPDX-License-Identifier: MIT
 import * as cdk from 'aws-cdk-lib';
 import { RemovalPolicy } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+
+export interface SharedConfig {
+  bucketNamePrefix: string;
+}
+
+interface SharedResourcesStackProps extends cdk.StackProps {
+  sharedConfig: SharedConfig;
+}
 
 /**
  * SharedResourcesStack
@@ -19,8 +28,10 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 export class SharedResourcesStack extends cdk.Stack {
   public readonly chatbotBucket: s3.Bucket;
 
-  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props: SharedResourcesStackProps) {
     super(scope, id, props);
+
+    const cfg = props.sharedConfig;
 
     // ================================================================
     // S3 — single shared bucket, all prefixes
@@ -29,7 +40,7 @@ export class SharedResourcesStack extends cdk.Stack {
     // Alternative: one bucket per domain (use for prod with stricter isolation)
     // ================================================================
     this.chatbotBucket = new s3.Bucket(this, 'ChatbotBucket', {
-      bucketName: `kcmo-chatbot-${this.account}-${this.region}`,
+      bucketName: `${cfg.bucketNamePrefix}-${this.account}-${this.region}`,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,

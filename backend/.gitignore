@@ -1,5 +1,8 @@
 node_modules
 
+# Environment config (contains deployment-specific values)
+.env
+
 # TypeScript build output
 *.js
 *.d.ts
