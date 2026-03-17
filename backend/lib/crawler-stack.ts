@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import { RemovalPolicy, Duration } from 'aws-cdk-lib';
@@ -11,25 +12,62 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as events_targets from 'aws-cdk-lib/aws-events-targets';
 import * as ecr_assets from 'aws-cdk-lib/aws-ecr-assets';
 
+export interface CrawlerConfig {
+  seedUrl: string;
+  scopeType: string;
+  maxPages: number;
+  schedule: string;
+
+  clusterName: string;
+  taskCpu: number;
+  taskMemoryMb: number;
+
+  vpcMaxAzs: number;
+  vpcCidrMask: number;
+
+  logGroup: string;
+  logRetentionDays: string;
+
+  s3Prefix: string;
+}
+
 export interface CrawlerStackProps extends cdk.StackProps {
-  // The shared KB bucket (kb-documents/ and admin-responses/ prefixes)
   kbBucket: s3.IBucket;
+  crawlerConfig: CrawlerConfig;
+}
+
+/**
+ * Map a numeric day count to the closest `logs.RetentionDays` enum value.
+ * Falls back to ONE_MONTH (30 days) if no match is found.
+ */
+function toLogRetention(days: string): logs.RetentionDays {
+  const map: Record<string, logs.RetentionDays> = {
+    '1': logs.RetentionDays.ONE_DAY,
+    '3': logs.RetentionDays.THREE_DAYS,
+    '5': logs.RetentionDays.FIVE_DAYS,
+    '7': logs.RetentionDays.ONE_WEEK,
+    '14': logs.RetentionDays.TWO_WEEKS,
+    '30': logs.RetentionDays.ONE_MONTH,
+    '60': logs.RetentionDays.TWO_MONTHS,
+    '90': logs.RetentionDays.THREE_MONTHS,
+    '120': logs.RetentionDays.FOUR_MONTHS,
+    '150': logs.RetentionDays.FIVE_MONTHS,
+    '180': logs.RetentionDays.SIX_MONTHS,
+    '365': logs.RetentionDays.ONE_YEAR,
+    '400': logs.RetentionDays.THIRTEEN_MONTHS,
+    '545': logs.RetentionDays.EIGHTEEN_MONTHS,
+    '731': logs.RetentionDays.TWO_YEARS,
+    '1827': logs.RetentionDays.FIVE_YEARS,
+    '3653': logs.RetentionDays.TEN_YEARS,
+  };
+  return map[days] ?? logs.RetentionDays.ONE_MONTH;
 }
 
 export class CrawlerStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: CrawlerStackProps) {
     super(scope, id, props);
 
-    // ---------------------------------------------------------------
-    // Context — all deployment-specific config lives in cdk.json
-    // Override at deploy time: cdk deploy -c crawlerSeedUrl=...
-    // ---------------------------------------------------------------
-    const crawlerSeedUrl: string = this.node.tryGetContext('crawlerSeedUrl');
-    const crawlerScopeType: string = this.node.tryGetContext('crawlerScopeType') ?? 'host';
-    const crawlerMaxPages: number = this.node.tryGetContext('crawlerMaxPages') ?? 5000;
-    const crawlerSchedule: string = this.node.tryGetContext('crawlerSchedule') ?? 'cron(0 2 ? * SUN *)';
-
-    if (!crawlerSeedUrl) throw new Error('Missing context: crawlerSeedUrl');
+    const cfg = props.crawlerConfig;
 
     // ================================================================
     // VPC — public subnets only, no NAT gateway (cost-optimised for PoC)
@@ -37,13 +75,13 @@ export class CrawlerStack extends cdk.Stack {
     //      NAT gateway adds ~$32/mo for a PoC | Alternative: private + NAT (use for prod)
     // ================================================================
     const vpc = new ec2.Vpc(this, 'CrawlerVpc', {
-      maxAzs: 2,
+      maxAzs: cfg.vpcMaxAzs,
       natGateways: 0,
       subnetConfiguration: [
         {
           name: 'Public',
           subnetType: ec2.SubnetType.PUBLIC,
-          cidrMask: 24,
+          cidrMask: cfg.vpcCidrMask,
         },
       ],
     });
@@ -62,7 +100,7 @@ export class CrawlerStack extends cdk.Stack {
     // ================================================================
     const cluster = new ecs.Cluster(this, 'CrawlerCluster', {
       vpc,
-      clusterName: 'kcmo-web-crawler-cluster',
+      clusterName: cfg.clusterName,
       containerInsightsV2: ecs.ContainerInsights.ENHANCED,
     });
 
@@ -70,8 +108,8 @@ export class CrawlerStack extends cdk.Stack {
     // CloudWatch Log Group
     // ================================================================
     const logGroup = new logs.LogGroup(this, 'CrawlerLogGroup', {
-      logGroupName: '/kcmo-chatbot/web-crawler',
-      retention: logs.RetentionDays.ONE_MONTH,
+      logGroupName: cfg.logGroup,
+      retention: toLogRetention(cfg.logRetentionDays),
       removalPolicy: RemovalPolicy.DESTROY,
     });
 
@@ -80,12 +118,12 @@ export class CrawlerStack extends cdk.Stack {
     // ================================================================
     const taskRole = new iam.Role(this, 'CrawlerTaskRole', {
       assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
-      description: 'KCMO web crawler ECS task — writes crawled docs to kb-documents/',
+      description: 'KCMO web crawler ECS task — writes crawled docs to S3',
     });
 
-    // Scoped to kb-documents/ prefix only — crawler has no reason to touch admin-responses/
-    props.kbBucket.grantPut(taskRole, 'kb-documents/*');
-    props.kbBucket.grantRead(taskRole, 'kb-documents/*');
+    // Scoped to configured prefix only
+    props.kbBucket.grantPut(taskRole, `${cfg.s3Prefix}*`);
+    props.kbBucket.grantRead(taskRole, `${cfg.s3Prefix}*`);
 
     // ================================================================
     // IAM — Execution Role (ECS pulls image + writes logs)
@@ -119,11 +157,11 @@ export class CrawlerStack extends cdk.Stack {
     });
 
     // ================================================================
-    // ECS Fargate Task Definition — 1 vCPU / 2 GB
+    // ECS Fargate Task Definition
     // ================================================================
     const taskDefinition = new ecs.FargateTaskDefinition(this, 'CrawlerTaskDef', {
-      memoryLimitMiB: 2048,
-      cpu: 1024,
+      memoryLimitMiB: cfg.taskMemoryMb,
+      cpu: cfg.taskCpu,
       taskRole,
       executionRole,
     });
@@ -138,23 +176,21 @@ export class CrawlerStack extends cdk.Stack {
       environment: {
         USE_S3: 'true',
         S3_BUCKET: props.kbBucket.bucketName,
-        S3_PREFIX: 'kb-documents/',
-        START_URL: crawlerSeedUrl,
-        SCOPE_TYPE: crawlerScopeType,
-        MAX_PAGES: String(crawlerMaxPages),
+        S3_PREFIX: cfg.s3Prefix,
+        START_URL: cfg.seedUrl,
+        SCOPE_TYPE: cfg.scopeType,
+        MAX_PAGES: String(cfg.maxPages),
       },
       stopTimeout: Duration.seconds(120),
     });
 
     // ================================================================
-    // EventBridge — weekly cron trigger for the ECS Fargate crawler
-    // Default: every Sunday at 2 AM UTC
-    // Override via CDK context: cdk deploy -c crawlerSchedule="cron(...)"
+    // EventBridge — scheduled trigger for the ECS Fargate crawler
     // ================================================================
     const crawlerScheduleRule = new events.Rule(this, 'CrawlerSchedule', {
       ruleName: 'kcmo-crawler-schedule',
-      description: 'Triggers KCMO web crawler ECS task on weekly cadence',
-      schedule: events.Schedule.expression(crawlerSchedule),
+      description: 'Triggers KCMO web crawler ECS task on configured cadence',
+      schedule: events.Schedule.expression(cfg.schedule),
     });
 
     // IAM role for EventBridge to run ECS tasks
@@ -188,7 +224,7 @@ export class CrawlerStack extends cdk.Stack {
           {
             containerName: 'kcmo-crawler',
             environment: [
-              { name: 'START_URL', value: crawlerSeedUrl },
+              { name: 'START_URL', value: cfg.seedUrl },
             ],
           },
         ],
@@ -209,7 +245,7 @@ export class CrawlerStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'CrawlerScheduleExpression', {
-      value: crawlerSchedule,
+      value: cfg.schedule,
       description: 'Active EventBridge schedule expression for the crawler',
     });
   }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import * as path from 'path';
 import * as os from 'os';
 import * as cdk from 'aws-cdk-lib';
@@ -13,8 +14,67 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as ses_actions from 'aws-cdk-lib/aws-ses-actions';
 
+// ---------------------------------------------------------------
+// Configuration interface — values are resolved in bin/backend.ts
+// from .env and passed in via props.
+// ---------------------------------------------------------------
+export interface EmailConfig {
+  inboundEmailAddress: string;
+  outboundEmailAddress: string;
+  staffReviewEmail: string;
+
+  inboundQueueName: string;
+  inboundDlqName: string;
+  outboundQueueName: string;
+  outboundDlqName: string;
+  queueVisibilityTimeoutSec: number;
+  queueRetentionDays: number;
+  dlqRetentionDays: number;
+  dlqMaxReceiveCount: number;
+
+  emailDispatchFunctionName: string;
+  emailDispatchTimeoutSec: number;
+  emailDispatchMemoryMb: number;
+  emailDispatchBatchSize: number;
+
+  emailDispatchLogGroup: string;
+  logRetentionDays: string;
+
+  sesRuleSetName: string;
+  rawEmailPrefix: string;
+  adminResponsePrefix: string;
+}
+
 interface EmailIngestionOutboundStackProps extends cdk.StackProps {
   chatbotBucket: s3.IBucket;
+  emailConfig: EmailConfig;
+}
+
+/**
+ * Map a numeric day count to the closest `logs.RetentionDays` enum value.
+ * Falls back to THREE_MONTHS (90 days) if no match is found.
+ */
+function toLogRetention(days: string): logs.RetentionDays {
+  const map: Record<string, logs.RetentionDays> = {
+    '1': logs.RetentionDays.ONE_DAY,
+    '3': logs.RetentionDays.THREE_DAYS,
+    '5': logs.RetentionDays.FIVE_DAYS,
+    '7': logs.RetentionDays.ONE_WEEK,
+    '14': logs.RetentionDays.TWO_WEEKS,
+    '30': logs.RetentionDays.ONE_MONTH,
+    '60': logs.RetentionDays.TWO_MONTHS,
+    '90': logs.RetentionDays.THREE_MONTHS,
+    '120': logs.RetentionDays.FOUR_MONTHS,
+    '150': logs.RetentionDays.FIVE_MONTHS,
+    '180': logs.RetentionDays.SIX_MONTHS,
+    '365': logs.RetentionDays.ONE_YEAR,
+    '400': logs.RetentionDays.THIRTEEN_MONTHS,
+    '545': logs.RetentionDays.EIGHTEEN_MONTHS,
+    '731': logs.RetentionDays.TWO_YEARS,
+    '1827': logs.RetentionDays.FIVE_YEARS,
+    '3653': logs.RetentionDays.TEN_YEARS,
+  };
+  return map[days] ?? logs.RetentionDays.THREE_MONTHS;
 }
 
 export class EmailIngestionOutboundStack extends cdk.Stack {
@@ -24,16 +84,7 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: EmailIngestionOutboundStackProps) {
     super(scope, id, props);
 
-    // ---------------------------------------------------------------
-    // Context — all deployment-specific config lives in cdk.json
-    // ---------------------------------------------------------------
-    const inboundEmailAddress: string = this.node.tryGetContext('inboundEmailAddress');
-    const outboundEmailAddress: string = this.node.tryGetContext('outboundEmailAddress');
-    const staffReviewEmail: string = this.node.tryGetContext('staffReviewEmail');
-
-    if (!inboundEmailAddress) throw new Error('Missing context: inboundEmailAddress');
-    if (!outboundEmailAddress) throw new Error('Missing context: outboundEmailAddress');
-    if (!staffReviewEmail) throw new Error('Missing context: staffReviewEmail');
+    const cfg = props.emailConfig;
 
     // ---------------------------------------------------------------
     // Lambda architecture — detect host to support ARM64 + x86_64 devs
@@ -45,19 +96,19 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     // SQS — Inbound queue with DLQ
     // ================================================================
     const inboundDlq = new sqs.Queue(this, 'InboundDLQ', {
-      queueName: 'kcmo-inbound-dlq',
+      queueName: cfg.inboundDlqName,
       encryption: sqs.QueueEncryption.SQS_MANAGED,
-      retentionPeriod: Duration.days(14),
+      retentionPeriod: Duration.days(cfg.dlqRetentionDays),
     });
 
     this.inboundQueue = new sqs.Queue(this, 'InboundQueue', {
-      queueName: 'kcmo-inbound-queue',
+      queueName: cfg.inboundQueueName,
       encryption: sqs.QueueEncryption.SQS_MANAGED,
-      visibilityTimeout: Duration.seconds(300),
-      retentionPeriod: Duration.days(4),
+      visibilityTimeout: Duration.seconds(cfg.queueVisibilityTimeoutSec),
+      retentionPeriod: Duration.days(cfg.queueRetentionDays),
       deadLetterQueue: {
         queue: inboundDlq,
-        maxReceiveCount: 3,
+        maxReceiveCount: cfg.dlqMaxReceiveCount,
       },
     });
 
@@ -65,19 +116,19 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     // SQS — Outbound queue with DLQ
     // ================================================================
     const outboundDlq = new sqs.Queue(this, 'OutboundDLQ', {
-      queueName: 'kcmo-outbound-dlq',
+      queueName: cfg.outboundDlqName,
       encryption: sqs.QueueEncryption.SQS_MANAGED,
-      retentionPeriod: Duration.days(14),
+      retentionPeriod: Duration.days(cfg.dlqRetentionDays),
     });
 
     this.outboundQueue = new sqs.Queue(this, 'OutboundQueue', {
-      queueName: 'kcmo-outbound-queue',
+      queueName: cfg.outboundQueueName,
       encryption: sqs.QueueEncryption.SQS_MANAGED,
-      visibilityTimeout: Duration.seconds(300),
-      retentionPeriod: Duration.days(4),
+      visibilityTimeout: Duration.seconds(cfg.queueVisibilityTimeoutSec),
+      retentionPeriod: Duration.days(cfg.queueRetentionDays),
       deadLetterQueue: {
         queue: outboundDlq,
-        maxReceiveCount: 3,
+        maxReceiveCount: cfg.dlqMaxReceiveCount,
       },
     });
 
@@ -89,42 +140,42 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     props.chatbotBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.SqsDestination(this.inboundQueue),
-      { prefix: 'raw-emails/' }
+      { prefix: cfg.rawEmailPrefix }
     );
 
     // ================================================================
     // Lambda — Email Dispatch Service
     // ================================================================
     const emailDispatchFn = new lambda.Function(this, 'EmailDispatchService', {
-      functionName: 'kcmo-email-dispatch-service',
+      functionName: cfg.emailDispatchFunctionName,
       runtime: lambda.Runtime.PYTHON_3_12,
       architecture: lambdaArch,
       handler: 'index.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'email-dispatch-service')),
-      timeout: Duration.seconds(300),
-      memorySize: 256,
+      timeout: Duration.seconds(cfg.emailDispatchTimeoutSec),
+      memorySize: cfg.emailDispatchMemoryMb,
       logGroup: new logs.LogGroup(this, 'EmailDispatchLogs', {
-        logGroupName: '/kcmo-chatbot/email-dispatch',
-        retention: logs.RetentionDays.THREE_MONTHS,
+        logGroupName: cfg.emailDispatchLogGroup,
+        retention: toLogRetention(cfg.logRetentionDays),
         removalPolicy: RemovalPolicy.DESTROY,
       }),
       environment: {
-        OUTBOUND_EMAIL_ADDRESS: outboundEmailAddress,
-        STAFF_REVIEW_EMAIL: staffReviewEmail,
+        OUTBOUND_EMAIL_ADDRESS: cfg.outboundEmailAddress,
+        STAFF_REVIEW_EMAIL: cfg.staffReviewEmail,
       },
     });
 
     // Trigger: poll OutboundQueue
     emailDispatchFn.addEventSource(new lambda_event_sources.SqsEventSource(this.outboundQueue, {
-      batchSize: 1,
+      batchSize: cfg.emailDispatchBatchSize,
     }));
 
     // IAM: SES send email (scoped to verified identity)
     emailDispatchFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['ses:SendEmail'],
       resources: [
-        `arn:aws:ses:${this.region}:${this.account}:identity/${outboundEmailAddress}`,
-        `arn:aws:ses:${this.region}:${this.account}:identity/${staffReviewEmail}`,
+        `arn:aws:ses:${this.region}:${this.account}:identity/${cfg.outboundEmailAddress}`,
+        `arn:aws:ses:${this.region}:${this.account}:identity/${cfg.staffReviewEmail}`,
       ],
     }));
 
@@ -135,30 +186,30 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
 
     // Rule set (must be set as active in the console after deploy)
     const ruleSet = new ses.ReceiptRuleSet(this, 'ChatbotRuleSet', {
-      receiptRuleSetName: 'kcmo-chatbot-rules',
+      receiptRuleSetName: cfg.sesRuleSetName,
     });
 
     // Rule 1: Inbound_Inquiry_Inbox → S3 raw-emails/
     // S3 event notification (configured above) triggers SQS when email arrives
     ruleSet.addRule('InboundInquiryRule', {
-      recipients: [inboundEmailAddress],
+      recipients: [cfg.inboundEmailAddress],
       actions: [
         new ses_actions.S3({
           bucket: props.chatbotBucket,
-          objectKeyPrefix: 'raw-emails/',
+          objectKeyPrefix: cfg.rawEmailPrefix,
         }),
       ],
       scanEnabled: true,
     });
 
-    // Rule 2: Outbound_Response_Address (retraining inbox) → S3 Admin-responses/
-    // Staff CC this address when sending Admin replies; SES captures and stores for KB retraining
+    // Rule 2: Outbound_Response_Address (retraining inbox) → S3 admin-responses/
+    // Staff CC this address when sending admin replies; SES captures and stores for KB retraining
     ruleSet.addRule('AdminResponseRule', {
-      recipients: [outboundEmailAddress],
+      recipients: [cfg.outboundEmailAddress],
       actions: [
         new ses_actions.S3({
           bucket: props.chatbotBucket,
-          objectKeyPrefix: 'admin-responses/',
+          objectKeyPrefix: cfg.adminResponsePrefix,
         }),
       ],
       scanEnabled: true,
