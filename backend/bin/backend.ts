@@ -66,7 +66,7 @@ const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
 // ================================================================
 // TESTING ONLY — SES Receipt Stack (original account)
 // Remove for production.
-// Deploy: cdk deploy SESReceiptStack
+// Deploy: cdk deploy SESReceiptStack --profile original
 // ================================================================
 new SESReceiptStack(app, 'SESReceiptStack', {
   env: {
@@ -81,7 +81,7 @@ new SESReceiptStack(app, 'SESReceiptStack', {
 
 // ================================================================
 // Email Ingestion & Outbound Stack
-// Deploy: cdk deploy EmailIngestionStack
+// Deploy: cdk deploy EmailIngestionStack --profile newaccount
 // ================================================================
 new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
   env,
