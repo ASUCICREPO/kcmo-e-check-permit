@@ -4,6 +4,10 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 import * as cdk from 'aws-cdk-lib';
 import { CrawlerStack } from '../lib/crawler-stack';
+import {
+  SESReceiptStack,              // TESTING ONLY — remove for production
+  EmailIngestionOutboundStack,
+} from '../lib/email-ingestion-outbound-stack';
 
 // ---------------------------------------------------------------
 // Load .env from backend root — populates process.env before
@@ -14,17 +18,12 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 // ---------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------
-function env(key: string, fallback?: string): string {
+function getEnv(key: string, fallback?: string): string {
   const value = process.env[key] ?? fallback;
   if (value === undefined) {
     throw new Error(`Missing required environment variable: ${key}`);
   }
   return value;
-}
-
-function envInt(key: string, fallback: number): number {
-  const raw = process.env[key];
-  return raw !== undefined ? parseInt(raw, 10) : fallback;
 }
 
 // ---------------------------------------------------------------
@@ -42,80 +41,57 @@ const env = {
 };
 
 // ---------------------------------------------------------------
-// Shared Resources configuration
+// Email config (from .env)
 // ---------------------------------------------------------------
-const sharedConfig = {
-  bucketNamePrefix: env('BUCKET_NAME_PREFIX', 'kcmo-chatbot'),
-};
+const allowedSendersRaw = process.env.ALLOWED_SENDERS ?? '';
+const allowedSenders = allowedSendersRaw ? allowedSendersRaw.split(',').map(s => s.trim()) : [];
 
-// ---------------------------------------------------------------
-// Email stack configuration
-// ---------------------------------------------------------------
 const emailConfig = {
-  inboundEmailAddress: env('INBOUND_EMAIL_ADDRESS'),
-  outboundEmailAddress: env('OUTBOUND_EMAIL_ADDRESS'),
-  staffReviewEmail: env('STAFF_REVIEW_EMAIL'),
-
-  inboundQueueName: env('INBOUND_QUEUE_NAME', 'kcmo-inbound-queue'),
-  inboundDlqName: env('INBOUND_DLQ_NAME', 'kcmo-inbound-dlq'),
-  outboundQueueName: env('OUTBOUND_QUEUE_NAME', 'kcmo-outbound-queue'),
-  outboundDlqName: env('OUTBOUND_DLQ_NAME', 'kcmo-outbound-dlq'),
-  queueVisibilityTimeoutSec: envInt('QUEUE_VISIBILITY_TIMEOUT_SEC', 300),
-  queueRetentionDays: envInt('QUEUE_RETENTION_DAYS', 4),
-  dlqRetentionDays: envInt('DLQ_RETENTION_DAYS', 14),
-  dlqMaxReceiveCount: envInt('DLQ_MAX_RECEIVE_COUNT', 3),
-
-  emailDispatchFunctionName: env('EMAIL_DISPATCH_FUNCTION_NAME', 'kcmo-email-dispatch-service'),
-  emailDispatchTimeoutSec: envInt('EMAIL_DISPATCH_TIMEOUT_SEC', 300),
-  emailDispatchMemoryMb: envInt('EMAIL_DISPATCH_MEMORY_MB', 256),
-  emailDispatchBatchSize: envInt('EMAIL_DISPATCH_BATCH_SIZE', 1),
-
-  emailDispatchLogGroup: env('EMAIL_DISPATCH_LOG_GROUP', '/kcmo-chatbot/email-dispatch'),
-  logRetentionDays: env('LOG_RETENTION_DAYS', '90'),
-
-  sesRuleSetName: env('SES_RULE_SET_NAME', 'kcmo-chatbot-rules'),
-  rawEmailPrefix: env('RAW_EMAIL_PREFIX', 'raw-emails/'),
-  adminResponsePrefix: env('ADMIN_RESPONSE_PREFIX', 'admin-responses/'),
+  inboundEmailAddress: getEnv('INBOUND_EMAIL_ADDRESS'),
+  outboundEmailAddress: getEnv('OUTBOUND_EMAIL_ADDRESS'),
+  staffReviewEmail: getEnv('STAFF_REVIEW_EMAIL'),
+  allowedSenders,
+  originalAccount: getEnv('ORIGINAL_ACCOUNT_ID'), // TESTING ONLY — remove for production
 };
 
 // ================================================================
-// Crawler Stack — self-contained
-// Owns: ECS Fargate web crawler, EventBridge weekly schedule, S3 bucket
-// Writes crawled docs to s3://crawler-bucket/kb-documents/
-// Deploy: cd backend && npx cdk deploy KcmoChatbotCrawlerStack
-// ================================================================
-const sharedStack = new SharedResourcesStack(app, 'KcmoChatbotSharedStack', {
-  env,
-  description: 'KCMO Chatbot — shared S3 bucket for all pipeline stacks',
-});
-
-// ================================================================
-// Email Ingestion & Outbound Stack
-// Owns: SES rules, inbound/outbound SQS queues, email dispatch Lambda
-// Deploy: cdk deploy KcmoChatbotEmailStack
-// ================================================================
-const emailStack = new EmailIngestionOutboundStack(app, 'KcmoChatbotEmailStack', {
-  env,
-  chatbotBucket: sharedStack.chatbotBucket,
-  description: 'KCMO Chatbot — SES email ingestion, SQS queues, email dispatch Lambda',
-});
-emailStack.addDependency(sharedStack);
-
-// ================================================================
-// Crawler Stack
-// Owns: ECS Fargate web crawler, EventBridge weekly schedule
-// Writes crawled docs to chatbotBucket/kb-documents/
+// Crawler Stack — deploys first (owns the shared S3 bucket)
 // Deploy: cdk deploy KcmoChatbotCrawlerStack
 // ================================================================
 const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
   env,
-  kbBucket: sharedStack.chatbotBucket,
   description: 'KCMO Chatbot — ECS Fargate web crawler with EventBridge weekly trigger',
 });
 
 // ================================================================
+// TESTING ONLY — SES Receipt Stack (original account)
+// Remove for production.
+// Deploy: cdk deploy SESReceiptStack
+// ================================================================
+new SESReceiptStack(app, 'SESReceiptStack', {
+  env: {
+    account: getEnv('ORIGINAL_ACCOUNT_ID'),
+    region: getEnv('ORIGINAL_ACCOUNT_REGION', 'us-east-1'),
+  },
+  inboundEmailAddress: emailConfig.inboundEmailAddress,
+  outboundEmailAddress: emailConfig.outboundEmailAddress,
+  newAccountId: getEnv('TEST_ACCOUNT_ID'), // TESTING ONLY — explicit test account ID from .env
+  description: 'SES receipt rules and cross-account send role (original account)',
+});
+
+// ================================================================
+// Email Ingestion & Outbound Stack
+// Deploy: cdk deploy EmailIngestionStack
+// ================================================================
+new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
+  env,
+  emailConfig,
+  // PRODUCTION — uncomment to use shared bucket from crawler stack:
+  // chatbotBucket: crawlerStack.crawlerBucket,
+  description: 'Email ingestion, SQS queues, and outbound Lambda',
+});
+
+// ================================================================
 // Future stacks (not yet implemented):
-//   KcmoChatbotEmailStack  — SES ingestion, SQS, email dispatch Lambda
-//   KcmoChatbotKBStack     — Bedrock KB, OpenSearch, KB sync Lambda, response generator
-// Import crawler bucket via Fn.importValue('KcmoCrawlerBucketArn')
+//   KcmoChatbotKBStack — Bedrock KB, OpenSearch, KB sync Lambda
 // ================================================================
