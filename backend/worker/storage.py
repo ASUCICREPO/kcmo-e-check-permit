@@ -6,12 +6,13 @@ Handles status.json tracking, manifest.json, CSV reports.
 import csv
 import io
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from .config import (
-    USE_S3, S3_BUCKET, S3_PREFIX,
+    USE_S3, S3_BUCKET,
     ArtifactEntry,
     PHASE_DISCOVERING, STATUS_RUNNING, STATUS_COMPLETED, STATUS_FAILED,
 )
@@ -41,7 +42,8 @@ class StorageBackend:
         return d
 
     def _s3_key(self, *parts: str) -> str:
-        return "/".join([S3_PREFIX, self.job_id] + [p for p in parts if p])
+        prefix = os.getenv("S3_PREFIX", "jobs")
+        return "/".join([prefix, self.job_id] + [p for p in parts if p])
 
     def save_text(self, scope: str, kind: str, filename: str, text: str,
                   content_type: str = "text/plain") -> str:
@@ -78,7 +80,8 @@ class StorageBackend:
 
     def write_status(self, seed_url: str, status: str, phase: str,
                      error: Optional[str] = None,
-                     started_at: Optional[str] = None):
+                     started_at: Optional[str] = None,
+                     progress: Optional[Dict] = None):
         doc = {
             "jobId": self.job_id,
             "status": status,
@@ -86,9 +89,12 @@ class StorageBackend:
             "startedAt": started_at or datetime.now(timezone.utc).isoformat(),
             "updatedAt": datetime.now(timezone.utc).isoformat(),
             "phase": phase,
+            "artifactCount": len(self._artifacts),
             "artifactKeys": [a.s3_key for a in self._artifacts],
             "error": error,
         }
+        if progress:
+            doc["progress"] = progress
         text = json.dumps(doc, indent=2)
 
         if USE_S3:

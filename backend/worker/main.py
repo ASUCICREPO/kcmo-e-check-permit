@@ -4,7 +4,7 @@ Entry point for the web crawler.
 Architecture:
   Phase 1:    Sitemap discovery — find all page URLs
   Phase 1b:   BFS link crawl fallback — auto when no sitemap found
-  Phase 1b+:  Auto-detect JS sites — if BFS finds ≤2 links, retry with browser (crawl4ai)
+  Phase 1b+:  Auto-detect JS sites — if BFS finds ≤5 links, retry with browser (crawl4ai)
   Phase 1.5:  Document discovery — HTTP scan for PDF + office doc links (browser if activated)
   Phase 2:    Parallel execution (browser if activated):
               a) Lightweight markdown scraping (aiohttp/browser + html2text) — all pages
@@ -33,12 +33,13 @@ import hashlib
 import json
 import os
 import random
+import signal
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Set
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse, urljoin
 
 import httpx
 import yaml
@@ -108,6 +109,7 @@ class CrawlOrchestrator:
         self._downloaded_urls: Set[str] = set()  # Track downloaded PDF URLs for dedup
         self._downloaded_doc_urls: Set[str] = set()  # Track downloaded doc URLs for dedup
         self._downloaded_image_urls: Set[str] = set()  # Track downloaded image URLs for dedup
+        self._bfs_saved: Set[str] = set()  # Track URLs saved during BFS (dedup with Phase 2)
 
     @staticmethod
     def _make_job_id(url: str) -> str:
@@ -117,11 +119,136 @@ class CrawlOrchestrator:
         short_id = uuid.uuid4().hex[:8]
         return f"{host}_{ts}_{short_id}"
 
+    # -- Signal handler for graceful failure --
+
+    def _on_signal(self, signum):
+        """Handle SIGTERM/SIGINT — write FAILED status to S3 and exit."""
+        sig_name = signal.Signals(signum).name
+        print(f"\n  [SIGNAL] Received {sig_name} — writing FAILED status and exiting")
+        try:
+            self.storage.write_status(
+                self.source_url, STATUS_FAILED, "SIGNAL",
+                error=f"Process terminated ({sig_name})",
+                started_at=self.started_at,
+            )
+        except Exception:
+            pass  # Best-effort; process is dying
+        sys.exit(128 + signum)
+
+    # -- Heartbeat: detect silent deaths (OOM, freeze) --
+
+    _heartbeat_task: Optional[asyncio.Task] = None
+    _current_phase: str = ""
+    _last_progress: Optional[Dict] = None
+
+    async def _heartbeat_loop(self):
+        """Background task — writes status.json every 60s so we detect silent OOM/crash."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                self.storage.write_status(
+                    self.source_url, STATUS_RUNNING,
+                    self._current_phase or "HEARTBEAT",
+                    started_at=self.started_at,
+                    progress=self._last_progress,
+                )
+            except Exception:
+                pass  # Best-effort
+
+    def _start_heartbeat(self):
+        if not self._heartbeat_task:
+            self._heartbeat_task = asyncio.ensure_future(self._heartbeat_loop())
+
+    def _stop_heartbeat(self):
+        if self._heartbeat_task:
+            self._heartbeat_task.cancel()
+            self._heartbeat_task = None
+
+    # -- Progress callback helpers --
+
+    def _discovery_progress(self, progress: dict):
+        """Called by LinkCrawler after each BFS chunk."""
+        self._current_phase = PHASE_DISCOVERING
+        self._last_progress = progress
+        self.storage.write_status(
+            self.source_url, STATUS_RUNNING, PHASE_DISCOVERING,
+            started_at=self.started_at,
+            progress=progress,
+        )
+
+    def _scraping_progress(self, progress: dict):
+        """Called by LightweightScraper after each batch."""
+        self._current_phase = PHASE_SCRAPING
+        self._last_progress = progress
+        self.storage.write_status(
+            self.source_url, STATUS_RUNNING, PHASE_SCRAPING,
+            started_at=self.started_at,
+            progress=progress,
+        )
+
+    # -- BFS page callback: save markdown to S3 during discovery --
+
+    def _save_bfs_page(self, url: str, html: str):
+        """Called for each browser-rendered page during BFS — saves markdown to S3 immediately."""
+        if url in self._bfs_saved or not html or len(html) < 50:
+            return
+        self._bfs_saved.add(url)
+
+        import html2text
+        import re
+        h2t = html2text.HTML2Text()
+        h2t.ignore_links = False
+        h2t.ignore_images = not self.include_images
+        h2t.body_width = 0
+
+        md = h2t.handle(html)
+        md = re.sub(r"\n{4,}", "\n\n\n", md)
+        if not md or len(md.strip()) < 10:
+            return
+
+        # Extract title
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+        title = m.group(1).strip() if m else ""
+
+        fname = hashlib.md5(url.encode()).hexdigest() + ".md"
+        parsed = urlparse(url)
+
+        stored = self.storage.save_text(
+            "all", "markdown", fname, md,
+            content_type="text/markdown",
+        )
+        self.storage.record_artifact(ArtifactEntry(
+            type="markdown", source_url=url, s3_key=stored,
+            size_bytes=len(md.encode("utf-8")),
+        ))
+
+        now = datetime.now(timezone.utc).isoformat()
+        meta = {
+            "source_url": url, "scope": "all",
+            "content_type": "markdown", "document_id": hashlib.md5(url.encode()).hexdigest(),
+            "title": title, "domain": parsed.netloc, "path": parsed.path,
+            "word_count": len(md.split()), "char_count": len(md),
+            "crawled_at": now, "stored_path": stored,
+        }
+        self.storage.save_text(
+            "all", "metadata",
+            f"{fname}.metadata.json",
+            json.dumps(meta, indent=2),
+            content_type="application/json",
+        )
+
     # -- PDF download helpers --
 
     @staticmethod
     def _pdf_id(url: str) -> str:
         return hashlib.md5(url.encode()).hexdigest()
+
+    # Browser-like headers — prevents 403 from servers that block raw HTTP clients
+    _DL_HEADERS = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
 
     async def _fetch_with_backoff(self, client: httpx.AsyncClient, url: str) -> Optional[httpx.Response]:
         for attempt in range(MAX_RETRIES):
@@ -141,65 +268,83 @@ class CrawlOrchestrator:
         return None
 
     async def _download_one_pdf(self, url: str, sem: asyncio.Semaphore):
-        """Download a single PDF (with dedup)."""
+        """Download a single PDF (with dedup). Falls back to browser on 403."""
         if url in self._downloaded_urls:
             return
         self._downloaded_urls.add(url)
 
         async with sem:
             try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=180) as client:
+                data = None
+                ct = ""
+
+                # Try httpx first (fast, lightweight)
+                async with httpx.AsyncClient(follow_redirects=True, timeout=180, headers=self._DL_HEADERS) as client:
                     r = await self._fetch_with_backoff(client, url)
-                    if r is None:
-                        print(f"  [PDF] SKIP (fetch failed) {url[:80]}")
-                        return
-                    if r.status_code != 200:
+                    if r is not None and r.status_code == 200:
+                        ct = r.headers.get("content-type", "")
+                        path_low = urlparse(url).path.lower()
+                        if "pdf" in ct or path_low.endswith(".pdf"):
+                            data = r.content
+                    elif r is not None and r.status_code in (403, 401):
+                        # Server blocked plain HTTP — try browser fallback
+                        if self._browser_fetcher:
+                            result = await self._browser_fetcher.download_bytes(url)
+                            if result:
+                                data, ct = result
+                            else:
+                                print(f"  [PDF] SKIP (HTTP {r.status_code}, browser fallback failed) {url[:80]}")
+                                return
+                        else:
+                            print(f"  [PDF] SKIP (HTTP {r.status_code}) {url[:80]}")
+                            return
+                    elif r is not None:
                         print(f"  [PDF] SKIP (HTTP {r.status_code}) {url[:80]}")
                         return
-
-                    ct = r.headers.get("content-type", "")
-                    path_low = urlparse(url).path.lower()
-                    if "pdf" not in ct and not path_low.endswith(".pdf"):
-                        print(f"  [PDF] SKIP (not a PDF, content-type={ct[:40]}) {url[:80]}")
+                    else:
+                        print(f"  [PDF] SKIP (fetch failed) {url[:80]}")
                         return
 
-                    data = r.content
-                    parsed = urlparse(url)
-                    filename = Path(parsed.path).name
-                    if not filename.lower().endswith(".pdf"):
-                        filename = f"{self._pdf_id(url)}.pdf"
+                if not data:
+                    print(f"  [PDF] SKIP (empty response) {url[:80]}")
+                    return
 
-                    stored = self.storage.save_bytes(
-                        "pdfs", "", filename, data,
-                        content_type="application/pdf",
-                    )
+                parsed = urlparse(url)
+                filename = Path(parsed.path).name
+                if not filename.lower().endswith(".pdf"):
+                    filename = f"{self._pdf_id(url)}.pdf"
 
-                    now = datetime.now(timezone.utc).isoformat()
-                    meta = {
-                        "source_url": url, "scope": "all",
-                        "content_type": "pdf", "document_id": self._pdf_id(url),
-                        "file_size_bytes": len(data), "domain": parsed.netloc,
-                        "crawled_at": now, "stored_path": stored,
-                    }
-                    self.storage.save_text(
-                        "pdfs", "metadata",
-                        f"{filename}.metadata.json",
-                        json.dumps(meta, indent=2),
-                        content_type="application/json",
-                    )
+                stored = self.storage.save_bytes(
+                    "pdfs", "", filename, data,
+                    content_type="application/pdf",
+                )
 
-                    self.storage.record_artifact(ArtifactEntry(
-                        type="pdf", source_url=url, s3_key=stored,
-                        size_bytes=len(data),
-                    ))
+                now = datetime.now(timezone.utc).isoformat()
+                meta = {
+                    "source_url": url, "scope": "all",
+                    "content_type": "pdf", "document_id": self._pdf_id(url),
+                    "file_size_bytes": len(data), "domain": parsed.netloc,
+                    "crawled_at": now, "stored_path": stored,
+                }
+                self.storage.save_text(
+                    "pdfs", "metadata",
+                    f"{filename}.metadata.json",
+                    json.dumps(meta, indent=2),
+                    content_type="application/json",
+                )
 
-                    size_mb = len(data) / (1024 * 1024)
-                    self._pdf_results.append(CrawlResult(
-                        url=url, scope="all", title=filename,
-                        word_count=0, char_count=len(data), content_type="pdf",
-                        file_path=stored, crawled_at=now, domain=parsed.netloc,
-                    ))
-                    print(f"  [PDF] {filename} ({size_mb:.1f} MB)")
+                self.storage.record_artifact(ArtifactEntry(
+                    type="pdf", source_url=url, s3_key=stored,
+                    size_bytes=len(data),
+                ))
+
+                size_mb = len(data) / (1024 * 1024)
+                self._pdf_results.append(CrawlResult(
+                    url=url, scope="all", title=filename,
+                    word_count=0, char_count=len(data), content_type="pdf",
+                    file_path=stored, crawled_at=now, domain=parsed.netloc,
+                ))
+                print(f"  [PDF] {filename} ({size_mb:.1f} MB)")
 
             except Exception as e:
                 print(f"  [PDF] Error {url[:60]}: {e}")
@@ -235,7 +380,7 @@ class CrawlOrchestrator:
 
         async with sem:
             try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=60) as client:
+                async with httpx.AsyncClient(follow_redirects=True, timeout=60, headers=self._DL_HEADERS) as client:
                     r = await client.get(url, follow_redirects=True, timeout=60)
                     if r.status_code != 200:
                         return
@@ -299,72 +444,90 @@ class CrawlOrchestrator:
         return hashlib.md5(url.encode()).hexdigest()
 
     async def _download_one_doc(self, url: str, sem: asyncio.Semaphore):
-        """Download a single office document (with dedup)."""
+        """Download a single office document (with dedup). Falls back to browser on 403."""
         if url in self._downloaded_doc_urls:
             return
         self._downloaded_doc_urls.add(url)
 
         async with sem:
             try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=180) as client:
+                data = None
+
+                # Try httpx first (fast, lightweight)
+                async with httpx.AsyncClient(follow_redirects=True, timeout=180, headers=self._DL_HEADERS) as client:
                     r = await self._fetch_with_backoff(client, url)
-                    if r is None:
-                        print(f"  [DOC] SKIP (fetch failed) {url[:80]}")
-                        return
-                    if r.status_code != 200:
+                    if r is not None and r.status_code == 200:
+                        # Verify it's a document by extension or content-type
+                        path_lower = urlparse(url).path.lower()
+                        has_doc_ext = any(path_lower.endswith(ext) for ext in DOC_EXTENSIONS)
+                        if not has_doc_ext:
+                            ct = r.headers.get("content-type", "").lower()
+                            doc_types = ("msword", "officedocument", "opendocument",
+                                         "ms-excel", "ms-powerpoint", "spreadsheet", "presentation",
+                                         "application/octet-stream")
+                            if not any(dt in ct for dt in doc_types):
+                                print(f"  [DOC] SKIP (not a doc, content-type={ct[:40]}) {url[:80]}")
+                                return
+                        data = r.content
+                    elif r is not None and r.status_code in (403, 401):
+                        # Server blocked plain HTTP — try browser fallback
+                        if self._browser_fetcher:
+                            result = await self._browser_fetcher.download_bytes(url)
+                            if result:
+                                data, _ = result
+                            else:
+                                print(f"  [DOC] SKIP (HTTP {r.status_code}, browser fallback failed) {url[:80]}")
+                                return
+                        else:
+                            print(f"  [DOC] SKIP (HTTP {r.status_code}) {url[:80]}")
+                            return
+                    elif r is not None:
                         print(f"  [DOC] SKIP (HTTP {r.status_code}) {url[:80]}")
                         return
+                    else:
+                        print(f"  [DOC] SKIP (fetch failed) {url[:80]}")
+                        return
 
-                    # Verify it's a document by extension or content-type
-                    path_lower = urlparse(url).path.lower()
-                    has_doc_ext = any(path_lower.endswith(ext) for ext in DOC_EXTENSIONS)
-                    if not has_doc_ext:
-                        ct = r.headers.get("content-type", "").lower()
-                        doc_types = ("msword", "officedocument", "opendocument",
-                                     "ms-excel", "ms-powerpoint", "spreadsheet", "presentation",
-                                     "application/octet-stream")
-                        if not any(dt in ct for dt in doc_types):
-                            print(f"  [DOC] SKIP (not a doc, content-type={ct[:40]}) {url[:80]}")
-                            return
+                if not data:
+                    print(f"  [DOC] SKIP (empty response) {url[:80]}")
+                    return
 
-                    data = r.content
-                    parsed = urlparse(url)
-                    filename = Path(parsed.path).name
-                    if not any(filename.lower().endswith(ext) for ext in DOC_EXTENSIONS):
-                        filename = f"{self._doc_id(url)}.docx"
+                parsed = urlparse(url)
+                filename = Path(parsed.path).name
+                if not any(filename.lower().endswith(ext) for ext in DOC_EXTENSIONS):
+                    filename = f"{self._doc_id(url)}.docx"
 
-                    ct_header = r.headers.get("content-type", "application/octet-stream")
-                    stored = self.storage.save_bytes(
-                        "docs", "", filename, data,
-                        content_type=ct_header,
-                    )
+                stored = self.storage.save_bytes(
+                    "docs", "", filename, data,
+                    content_type="application/octet-stream",
+                )
 
-                    now = datetime.now(timezone.utc).isoformat()
-                    meta = {
-                        "source_url": url, "scope": "all",
-                        "content_type": "doc", "document_id": self._doc_id(url),
-                        "file_size_bytes": len(data), "domain": parsed.netloc,
-                        "crawled_at": now, "stored_path": stored,
-                    }
-                    self.storage.save_text(
-                        "docs", "metadata",
-                        f"{filename}.metadata.json",
-                        json.dumps(meta, indent=2),
-                        content_type="application/json",
-                    )
+                now = datetime.now(timezone.utc).isoformat()
+                meta = {
+                    "source_url": url, "scope": "all",
+                    "content_type": "doc", "document_id": self._doc_id(url),
+                    "file_size_bytes": len(data), "domain": parsed.netloc,
+                    "crawled_at": now, "stored_path": stored,
+                }
+                self.storage.save_text(
+                    "docs", "metadata",
+                    f"{filename}.metadata.json",
+                    json.dumps(meta, indent=2),
+                    content_type="application/json",
+                )
 
-                    self.storage.record_artifact(ArtifactEntry(
-                        type="doc", source_url=url, s3_key=stored,
-                        size_bytes=len(data),
-                    ))
+                self.storage.record_artifact(ArtifactEntry(
+                    type="doc", source_url=url, s3_key=stored,
+                    size_bytes=len(data),
+                ))
 
-                    size_mb = len(data) / (1024 * 1024)
-                    self._doc_results.append(CrawlResult(
-                        url=url, scope="all", title=filename,
-                        word_count=0, char_count=len(data), content_type="doc",
-                        file_path=stored, crawled_at=now, domain=parsed.netloc,
-                    ))
-                    print(f"  [DOC] {filename} ({size_mb:.1f} MB)")
+                size_mb = len(data) / (1024 * 1024)
+                self._doc_results.append(CrawlResult(
+                    url=url, scope="all", title=filename,
+                    word_count=0, char_count=len(data), content_type="doc",
+                    file_path=stored, crawled_at=now, domain=parsed.netloc,
+                ))
+                print(f"  [DOC] {filename} ({size_mb:.1f} MB)")
 
             except Exception as e:
                 print(f"  [DOC] Error {url[:60]}: {e}")
@@ -394,71 +557,69 @@ class CrawlOrchestrator:
 
     async def run(self) -> Dict:
         print("=" * 70)
-        print("  WEB CRAWLER v4 (Lightweight) - DEBUG MODE")
-        print("=" * 70)
+        print("  WEB CRAWLER v4 (Lightweight)")
         print(f"  URL:         {self.source_url}")
         print(f"  Job ID:      {self.job_id}")
         print(f"  Storage:     {'S3 (' + S3_BUCKET + ')' if USE_S3 else 'Local (' + self.output_dir + ')'}")
         print(f"  Concurrency: {self.concurrency}")
         print(f"  Max pages:   {self.max_pages}")
-        print(f"  Max depth:   {self.max_depth}")
         print(f"  Page scope:  {self.scope_type}" + (" (markdown skipped)" if self.scope_type == "none" else ""))
         print(f"  PDF scope:   {self.pdf_scope}")
         print(f"  DOC scope:   {self.doc_scope}")
         print(f"  Images:      {'inline in markdown' if self.include_images else 'excluded'}")
         print(f"  Download images: {'yes' if self.download_images else 'no'}")
         print(f"  Browser:     {self.use_browser}")
-        print(f"  JS Detection Threshold: {JS_DETECTION_THRESHOLD} links")
-        print("=" * 70)
-        print("\n💡 TIP: Watch for these key indicators:")
-        print("   - 'Found X sitemap URLs' → If 0, falls back to BFS")
-        print("   - 'Detected JavaScript-rendered site' → Auto-switches to browser")
-        print("   - 'Filtered to X URLs' → Check if scope is too restrictive")
-        print("   - HTTP status codes (429/503) → Rate limiting issues")
         print("=" * 70)
 
         try:
+            # Register signal handlers for graceful failure (ECS sends SIGTERM before SIGKILL)
+            try:
+                loop = asyncio.get_running_loop()
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    loop.add_signal_handler(sig, self._on_signal, sig)
+            except (NotImplementedError, OSError):
+                pass  # Windows or restricted environments
+
+            # Start heartbeat (writes status.json every 60s to detect silent crashes)
+            self._start_heartbeat()
+
+            # ---- Launch browser early if --use-browser=on ----
+            if self.use_browser == "on" and not self._browser_fetcher:
+                print(f"\n  [BROWSER] --use-browser=on — launching browser for all phases")
+                self._browser_fetcher = BrowserFetcher(BROWSER_CONCURRENCY)
+                await self._browser_fetcher.start()
+
             # ---- Phase 1: SITEMAP DISCOVERY ----
-            # Try to find sitemap.xml via robots.txt and common paths
             self.storage.write_status(
                 self.source_url, STATUS_RUNNING, PHASE_DISCOVERING,
                 started_at=self.started_at,
+                progress={"step": "sitemap_discovery"},
             )
             print(f"\n[PHASE 1] Sitemap Discovery")
             print("-" * 40)
-            print(f"  🔍 Checking robots.txt and common sitemap paths...")
             sm = SitemapDiscovery(self.source_url)
             entries = await sm.discover()
             sm_urls = [e.url for e in entries]
-            print(f"  ✅ Found {len(sm_urls)} sitemap URLs")
-            if len(sm_urls) == 0:
-                print(f"  ⚠️  No sitemap found - will use BFS link crawling as fallback")
-            else:
-                print(f"  📄 Sample URLs from sitemap:")
-                for url in sm_urls[:5]:
-                    print(f"     - {url}")
-                if len(sm_urls) > 5:
-                    print(f"     ... and {len(sm_urls) - 5} more")
+            print(f"  Found {len(sm_urls)} sitemap URLs")
+
+            # Update status with sitemap result
+            self.storage.write_status(
+                self.source_url, STATUS_RUNNING, PHASE_DISCOVERING,
+                started_at=self.started_at,
+                progress={"step": "sitemap_complete", "sitemap_urls": len(sm_urls)},
+            )
 
             # PDF/doc URLs discovered during BFS (empty if sitemap was found)
             bfs_pdfs: Set[str] = set()
             bfs_docs: Set[str] = set()
 
             # ---- Phase 1b: BFS LINK CRAWL FALLBACK ----
-            # Only runs if sitemap discovery found nothing
             if len(sm_urls) == 0:
                 print(f"\n[PHASE 1b] No sitemap found — falling back to BFS link crawl")
                 print("-" * 40)
-                print(f"  🕷️  Starting breadth-first search from seed URL...")
-                print(f"  📊 Settings: max_depth={self.max_depth}, max_pages={self.max_pages}")
 
-                # Force browser mode: launch browser before BFS
-                if self.use_browser == "on":
-                    print(f"  🌐 [BROWSER] --use-browser=on — launching browser for all phases")
-                    print(f"     This will handle JavaScript-rendered content")
-                    self._browser_fetcher = BrowserFetcher(BROWSER_CONCURRENCY)
-                    await self._browser_fetcher.start()
-
+                # page_callback saves markdown to S3 during BFS (when browser renders pages)
+                bfs_page_cb = self._save_bfs_page if self._browser_fetcher else None
                 link_crawler = LinkCrawler(
                     source_url=self.source_url,
                     scope_type=self.scope_type if self.scope_type != "none" else "all",
@@ -466,69 +627,55 @@ class CrawlOrchestrator:
                     max_depth=self.max_depth,
                     concurrency=self.concurrency,
                     browser_fetcher=self._browser_fetcher,
+                    status_callback=self._discovery_progress,
+                    page_callback=bfs_page_cb,
                 )
                 sm_urls = await link_crawler.crawl()
                 # Collect PDF/doc URLs found during BFS
                 bfs_pdfs = link_crawler.discovered_pdfs
                 bfs_docs = link_crawler.discovered_docs
 
-                print(f"  ✅ BFS complete: found {len(sm_urls)} page URLs")
-                
                 # Auto-detect: if BFS found very few links, site is likely JS-rendered
                 if (self.use_browser == "auto"
                         and len(sm_urls) <= JS_DETECTION_THRESHOLD
                         and not self._browser_fetcher):
-                    print(f"\n[PHASE 1b+] 🚨 Detected JavaScript-rendered site!")
-                    print(f"  ⚠️  Only {len(sm_urls)} links found (threshold: {JS_DETECTION_THRESHOLD})")
-                    print(f"  🌐 Auto-launching headless browser to render JavaScript...")
+                    print(f"\n[PHASE 1b+] Detected JavaScript-rendered site "
+                          f"({len(sm_urls)} links found) — retrying with browser")
                     print("-" * 40)
                     self._browser_fetcher = BrowserFetcher(BROWSER_CONCURRENCY)
                     await self._browser_fetcher.start()
-                    print(f"  🔄 Retrying BFS with browser rendering...")
                     link_crawler2 = LinkCrawler(
                         source_url=self.source_url,
                         scope_type=self.scope_type if self.scope_type != "none" else "all",
                         max_pages=self.max_pages,
-                        max_depth=MAX_DEPTH,
+                        max_depth=self.max_depth,
                         concurrency=self.concurrency,
                         browser_fetcher=self._browser_fetcher,
+                        status_callback=self._discovery_progress,
+                        page_callback=self._save_bfs_page,
                     )
                     sm_urls = await link_crawler2.crawl()
                     bfs_pdfs |= link_crawler2.discovered_pdfs
                     bfs_docs |= link_crawler2.discovered_docs
-                    print(f"  ✅ Browser BFS complete: found {len(sm_urls)} page URLs")
 
                 if bfs_pdfs or bfs_docs:
-                    print(f"  📎 BFS discovered: {len(bfs_pdfs)} PDFs, {len(bfs_docs)} docs")
+                    print(f"  BFS discovered: {len(bfs_pdfs)} PDFs, {len(bfs_docs)} docs")
 
             # Filter pages by scope (if not "all" and not "none")
-            # This determines which pages will actually be scraped
             if self.scope_type not in ("all", "none"):
-                print(f"\n  🔍 Applying scope filter: '{self.scope_type}'")
                 page_filter = build_scope_regex(self.source_url, self.scope_type)
-                print(f"     Regex pattern: {page_filter.pattern}")
                 sm_urls_filtered = [u for u in sm_urls if page_filter.match(u)]
-                print(f"  ✅ Filtered to {len(sm_urls_filtered)} URLs matching scope '{self.scope_type}'")
-                if len(sm_urls) - len(sm_urls_filtered) > 0:
-                    print(f"  ⚠️  Excluded {len(sm_urls) - len(sm_urls_filtered)} URLs outside scope")
-                    print(f"     Sample excluded URLs:")
-                    excluded = [u for u in sm_urls if not page_filter.match(u)][:3]
-                    for url in excluded:
-                        print(f"       - {url}")
+                print(f"  Filtered to {len(sm_urls_filtered)} URLs matching scope '{self.scope_type}'")
             else:
                 sm_urls_filtered = sm_urls
-                print(f"  ℹ️  No scope filter applied (scope_type={self.scope_type})")
 
             # Cap to max_pages
             scrape_urls = sm_urls_filtered[:self.max_pages]
-            if len(sm_urls_filtered) > self.max_pages:
-                print(f"  ⚠️  Capped to {self.max_pages} pages (found {len(sm_urls_filtered)} total)")
-            
             if self.scope_type == "none":
-                print(f"  ℹ️  Markdown: SKIPPED (scope_type=none)")
-                print(f"  📄 Pages available for document discovery: {len(sm_urls)}")
+                print(f"  Markdown: SKIPPED (scope_type=none)")
+                print(f"  Pages available for document discovery: {len(sm_urls)}")
             else:
-                print(f"  📝 Will scrape {len(scrape_urls)} pages to markdown")
+                print(f"  Will scrape {len(scrape_urls)} pages")
 
             # ---- Phase 1.5: DOCUMENT DISCOVERY (PDF + docs) ----
             discovered_pdfs: Set[str] = set()
@@ -545,20 +692,13 @@ class CrawlOrchestrator:
             if skip_pdf and skip_doc:
                 print(f"\n[PHASE 1.5] Document Discovery — SKIPPED (pdf_scope=none, doc_scope=none)")
                 print("-" * 40)
-            elif self._browser_fetcher:
-                # When browser is active, skip page scanning — the phase 2 scraper
-                # discovers more PDFs/docs during scraping. BFS-found docs are already merged above.
-                print(f"\n[PHASE 1.5] Document Discovery — SKIPPED (browser mode: PDFs/docs found during BFS + scraping)")
-                print("-" * 40)
-                if discovered_pdfs or discovered_docs:
-                    print(f"  BFS found: {len(discovered_pdfs)} PDFs, {len(discovered_docs)} docs (queued for download)")
-                if self._browser_fetcher.cache_size:
-                    print(f"  HTML cache: {self._browser_fetcher.cache_size} pages (reused in phase 2)")
             else:
                 self.storage.write_status(
                     self.source_url, STATUS_RUNNING, PHASE_PDF_DISCOVERY,
                     started_at=self.started_at,
                 )
+                from .pdf_discovery import PDFDiscovery
+
                 # Determine which file types to scan for
                 file_types: Set[str] = set()
                 if not skip_pdf:
@@ -568,14 +708,19 @@ class CrawlOrchestrator:
 
                 # Use the broadest scope between pdf_scope and doc_scope
                 discovery_scope = self.pdf_scope if not skip_pdf else self.doc_scope
-                print(f"\n[PHASE 1.5] Document Discovery (lightweight HTTP scan)")
+                mode = "browser cache + Content-Type probing" if self._browser_fetcher else "lightweight HTTP scan"
+                print(f"\n[PHASE 1.5] Document Discovery ({mode})")
                 print("-" * 40)
+                if discovered_pdfs or discovered_docs:
+                    print(f"  BFS found: {len(discovered_pdfs)} PDFs, {len(discovered_docs)} docs")
                 if skip_pdf:
                     print(f"  PDFs: SKIPPED (pdf_scope=none)")
                 if skip_doc:
                     print(f"  Docs: SKIPPED (doc_scope=none)")
 
-                # Scan ALL sitemap URLs for documents
+                # Full discovery: extract links from pages + Content-Type probing
+                # for ambiguous URLs (no file extension). Works for any CMS/server.
+                # When browser_fetcher is set, uses cached HTML + browser-based probing.
                 doc_disc = PDFDiscovery(
                     self.source_url, sm_urls,
                     scope_type=discovery_scope,
@@ -583,10 +728,19 @@ class CrawlOrchestrator:
                     browser_fetcher=self._browser_fetcher,
                 )
                 disc_result = await doc_disc.discover()
-                discovered_pdfs = disc_result.get("pdf", set())
-                discovered_docs = disc_result.get("doc", set())
+                # Merge with any PDFs/docs found during BFS
+                discovered_pdfs.update(disc_result.get("pdf", set()))
+                discovered_docs.update(disc_result.get("doc", set()))
 
             # ---- Phase 2: SCRAPING + DOWNLOADS (in parallel) ----
+            # Skip URLs already saved during BFS (browser mode saves markdown during discovery)
+            if self._bfs_saved:
+                before = len(scrape_urls)
+                scrape_urls = [u for u in scrape_urls if u not in self._bfs_saved]
+                skipped = before - len(scrape_urls)
+                if skipped:
+                    print(f"  [BFS] {skipped} pages already saved to S3 during BFS discovery — skipping in Phase 2")
+
             self.storage.write_status(
                 self.source_url, STATUS_RUNNING, PHASE_SCRAPING,
                 started_at=self.started_at,
@@ -611,6 +765,7 @@ class CrawlOrchestrator:
                     include_images=False,
                     save_markdown=False,
                     browser_fetcher=self._browser_fetcher,
+                    status_callback=self._scraping_progress,
                 )
 
                 parallel_tasks = [scraper.run()]
@@ -637,6 +792,7 @@ class CrawlOrchestrator:
                     scope_name="all",
                     include_images=self.include_images,
                     browser_fetcher=self._browser_fetcher,
+                    status_callback=self._scraping_progress,
                 )
 
                 # Build parallel tasks
@@ -706,37 +862,64 @@ class CrawlOrchestrator:
 
             # Build summary
             completed_at = datetime.now(timezone.utc).isoformat()
-            md_count = sum(1 for r in all_res if r.content_type == "markdown")
+            # md_count: pages saved during Phase 2 scraping (via LightweightScraper)
+            md_phase2_count = sum(1 for r in all_res if r.content_type == "markdown")
+            # bfs_md_count: pages saved during BFS discovery (browser mode, _save_bfs_page callback)
+            bfs_md_count = len(self._bfs_saved)
+            total_md_count = md_phase2_count + bfs_md_count
             pdf_count = sum(1 for r in all_res if r.content_type == "pdf")
             doc_count = sum(1 for r in all_res if r.content_type == "doc")
             image_count = sum(1 for r in all_res if r.content_type == "image")
 
+            start_dt = datetime.fromisoformat(self.started_at)
+            end_dt = datetime.fromisoformat(completed_at)
+            duration_seconds = int((end_dt - start_dt).total_seconds())
+
             summary = {
                 "jobId": self.job_id,
                 "source_url": self.source_url,
-                "page_scope": self.scope_type,
-                "pdf_scope": self.pdf_scope,
-                "doc_scope": self.doc_scope,
-                "download_images": self.download_images,
-                "use_browser": self.use_browser,
-                "browser_activated": self._browser_fetcher is not None,
-                "started_at": self.started_at,
-                "completed_at": completed_at,
+                "config": {
+                    "page_scope": self.scope_type,
+                    "pdf_scope": self.pdf_scope,
+                    "doc_scope": self.doc_scope,
+                    "use_browser": self.use_browser,
+                    "browser_activated": self._browser_fetcher is not None,
+                    "download_images": self.download_images,
+                    "max_pages": self.max_pages,
+                },
+                "timing": {
+                    "started_at": self.started_at,
+                    "completed_at": completed_at,
+                    "duration_seconds": duration_seconds,
+                    "duration_minutes": round(duration_seconds / 60, 1),
+                },
+                "pages": {
+                    "discovered": len(sm_urls),
+                    "crawled": len(scraper.visited) if scraper else 0,
+                    "markdown_saved_during_bfs": bfs_md_count,
+                    "markdown_saved_during_scraping": md_phase2_count,
+                    "markdown_total": total_md_count,
+                },
+                "pdfs": {
+                    "discovered": len(discovered_pdfs),
+                    "downloaded": pdf_count,
+                    "skipped": len(discovered_pdfs) - pdf_count,
+                },
+                "docs": {
+                    "discovered": len(discovered_docs),
+                    "downloaded": doc_count,
+                    "skipped": len(discovered_docs) - doc_count,
+                },
+                "images": {
+                    "discovered": len(scraper.discovered_images) if scraper else 0,
+                    "downloaded": image_count,
+                },
                 "totals": {
-                    "pages": len(all_res),
-                    "markdown": md_count,
+                    "artifacts": len(self.storage._artifacts),
+                    "markdown": total_md_count,
                     "pdfs": pdf_count,
                     "docs": doc_count,
                     "images": image_count,
-                    "images_discovered": len(scraper.discovered_images) if scraper else 0,
-                    "pdfs_discovered_phase1_5": len(discovered_pdfs),
-                    "docs_discovered_phase1_5": len(discovered_docs),
-                    "pdfs_discovered_during_scraping": len(scraper.discovered_pdfs) if scraper else 0,
-                    "docs_discovered_during_scraping": len(scraper.discovered_docs) if scraper else 0,
-                    "pdfs_extra_from_scraping": len(extra_pdfs),
-                    "docs_extra_from_scraping": len(extra_docs),
-                    "sitemap_urls": len(sm_urls),
-                    "pages_scraped": len(scraper.visited) if scraper else 0,
                 },
             }
             self.storage.save_text(
@@ -756,38 +939,36 @@ class CrawlOrchestrator:
             print("=" * 70)
             loc = f"s3://{S3_BUCKET}/jobs/{self.job_id}/" if USE_S3 else f"{self.output_dir}/{self.job_id}/"
             print(f"  Output:    {loc}")
-            t = summary["totals"]
-            print(f"  Markdown:  {t['markdown']} pages scraped")
-            print(f"  PDFs:      {t['pdfs']} downloaded (of {t['pdfs_discovered_phase1_5']} discovered + {t['pdfs_extra_from_scraping']} from scraping)")
-            print(f"  Docs:      {t['docs']} downloaded (of {t['docs_discovered_phase1_5']} discovered + {t['docs_extra_from_scraping']} from scraping)")
-            print(f"  Images:    {t['images']} downloaded (of {t['images_discovered']} discovered)")
-            print(f"  Total:     {t['pages']} artifacts")
-
-            # Calculate duration
-            start = datetime.fromisoformat(self.started_at)
-            end = datetime.fromisoformat(completed_at)
-            duration = (end - start).total_seconds()
+            p = summary["pages"]
+            print(f"  Pages:     {p['discovered']} discovered, {p['crawled']} crawled")
+            print(f"  Markdown:  {p['markdown_total']} total ({p['markdown_saved_during_bfs']} from BFS + {p['markdown_saved_during_scraping']} from scraping)")
+            print(f"  PDFs:      {summary['pdfs']['downloaded']} downloaded (of {summary['pdfs']['discovered']} discovered)")
+            print(f"  Docs:      {summary['docs']['downloaded']} downloaded (of {summary['docs']['discovered']} discovered)")
+            print(f"  Images:    {summary['images']['downloaded']} downloaded (of {summary['images']['discovered']} discovered)")
+            print(f"  Artifacts: {summary['totals']['artifacts']} total")
             if self._browser_fetcher:
                 print(f"  Browser:   activated (JS rendering)")
-            print(f"  Duration:  {duration / 60:.1f} minutes")
+            print(f"  Duration:  {summary['timing']['duration_minutes']} minutes")
             print("=" * 70)
-
-            # Cleanup browser
-            if self._browser_fetcher:
-                await self._browser_fetcher.close()
 
             return summary
 
         except Exception as e:
-            # Cleanup browser on failure
-            if self._browser_fetcher:
-                await self._browser_fetcher.close()
             self.storage.write_status(
                 self.source_url, STATUS_FAILED, "ERROR",
                 error=str(e), started_at=self.started_at,
+                progress={"artifactCount": len(self.storage._artifacts)},
             )
             print(f"\n  CRAWL FAILED: {e}")
             raise
+        finally:
+            self._stop_heartbeat()
+            # Always cleanup browser (on success, failure, or signal)
+            if self._browser_fetcher:
+                try:
+                    await self._browser_fetcher.close()
+                except Exception:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +1040,12 @@ async def main():
     download_images = args.download_images or DOWNLOAD_IMAGES
     use_browser = args.use_browser if args.use_browser != "auto" else USE_BROWSER
     no_limit = args.no_limit or os.getenv("NO_LIMIT", "false").lower() == "true"
-    max_pages = NO_LIMIT_MAX_PAGES if no_limit else (args.max_pages if args.max_pages != 500 else MAX_PAGES)
+    # Resolve max_pages: CLI flag takes precedence only if explicitly passed (not the default 500).
+    # Otherwise fall back to MAX_PAGES env var (set via ECS container override).
+    # This prevents the argparse default of 500 from shadowing MAX_PAGES=500 env override
+    # when the task definition base env has a different value (e.g. 5000).
+    cli_max_pages_set = "--max-pages" in sys.argv
+    max_pages = NO_LIMIT_MAX_PAGES if no_limit else (args.max_pages if cli_max_pages_set else MAX_PAGES)
     max_depth = NO_LIMIT_MAX_DEPTH if no_limit else MAX_DEPTH
 
     if url:

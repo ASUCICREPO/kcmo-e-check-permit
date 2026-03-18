@@ -3,8 +3,6 @@
 import * as path from 'path';
 import * as dotenv from 'dotenv';
 import * as cdk from 'aws-cdk-lib';
-import { SharedResourcesStack } from '../lib/shared-resources-stack';
-import { EmailIngestionOutboundStack } from '../lib/email-ingestion-outbound-stack';
 import { CrawlerStack } from '../lib/crawler-stack';
 
 // ---------------------------------------------------------------
@@ -38,7 +36,7 @@ const app = new cdk.App();
 // Rationale: SES inbound is only available in us-east-1, us-west-2, eu-west-1.
 //            VPC lookups require a concrete account+region at synth time.
 // Alternative: Environment-agnostic stack (rejected — breaks VPC lookup and SES region constraint)
-const cdkEnv = {
+const env = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
   region: process.env.CDK_DEFAULT_REGION,
 };
@@ -81,12 +79,13 @@ const emailConfig = {
 };
 
 // ================================================================
-// Shared Resources — S3 bucket used by all stacks
-// Deploy this first: cdk deploy KcmoChatbotSharedStack
+// Crawler Stack — self-contained
+// Owns: ECS Fargate web crawler, EventBridge weekly schedule, S3 bucket
+// Writes crawled docs to s3://crawler-bucket/kb-documents/
+// Deploy: cd backend && npx cdk deploy KcmoChatbotCrawlerStack
 // ================================================================
 const sharedStack = new SharedResourcesStack(app, 'KcmoChatbotSharedStack', {
-  env: cdkEnv,
-  sharedConfig,
+  env,
   description: 'KCMO Chatbot — shared S3 bucket for all pipeline stacks',
 });
 
@@ -96,9 +95,8 @@ const sharedStack = new SharedResourcesStack(app, 'KcmoChatbotSharedStack', {
 // Deploy: cdk deploy KcmoChatbotEmailStack
 // ================================================================
 const emailStack = new EmailIngestionOutboundStack(app, 'KcmoChatbotEmailStack', {
-  env: cdkEnv,
+  env,
   chatbotBucket: sharedStack.chatbotBucket,
-  emailConfig,
   description: 'KCMO Chatbot — SES email ingestion, SQS queues, email dispatch Lambda',
 });
 emailStack.addDependency(sharedStack);
@@ -110,15 +108,14 @@ emailStack.addDependency(sharedStack);
 // Deploy: cdk deploy KcmoChatbotCrawlerStack
 // ================================================================
 const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
-  env: cdkEnv,
+  env,
   kbBucket: sharedStack.chatbotBucket,
   description: 'KCMO Chatbot — ECS Fargate web crawler with EventBridge weekly trigger',
 });
-crawlerStack.addDependency(sharedStack);
 
 // ================================================================
-// KB Stack — owned by separate teammate
-// Will own: Bedrock KB, OpenSearch Serverless, KB sync Lambda,
-//           response generator Lambda, Glue/Athena analytics
-// Import the shared bucket via Fn.importValue('KcmoChatbotBucketArn')
+// Future stacks (not yet implemented):
+//   KcmoChatbotEmailStack  — SES ingestion, SQS, email dispatch Lambda
+//   KcmoChatbotKBStack     — Bedrock KB, OpenSearch, KB sync Lambda, response generator
+// Import crawler bucket via Fn.importValue('KcmoCrawlerBucketArn')
 // ================================================================
