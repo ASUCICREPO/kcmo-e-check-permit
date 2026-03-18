@@ -8,6 +8,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as events_targets from 'aws-cdk-lib/aws-events-targets';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { RemovalPolicy } from 'aws-cdk-lib';
 import { WebCrawlerConstruct } from '../web_crawler_construct';
 
@@ -30,6 +31,9 @@ interface CrawlerJob {
 export interface CrawlerStackProps extends cdk.StackProps {}
 
 export class CrawlerStack extends cdk.Stack {
+  /** The S3 bucket created by the WebCrawlerConstruct — shared with other stacks. */
+  public readonly crawlerBucket: s3.IBucket;
+
   constructor(scope: Construct, id: string, props: CrawlerStackProps) {
     super(scope, id, props);
 
@@ -168,6 +172,9 @@ export class CrawlerStack extends cdk.Stack {
         maxPages: crawlerMaxPages,
       },
     });
+
+    // Expose the bucket so other stacks (email, KB) can share it
+    this.crawlerBucket = crawler.bucket;
 
     // Grant crawler task role write access to kb-documents/ prefix only.
     // ADR: Scope to kb-documents/ | Rationale: least privilege — crawler
