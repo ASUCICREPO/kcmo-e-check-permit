@@ -246,7 +246,16 @@ export class WebCrawlerConstruct extends Construct {
       {
         directory: parentDir,
         file: "Dockerfile",
+        // ADR: Force linux/amd64 platform | Rationale: Fargate default is x86_64;
+        //      building on Apple Silicon (ARM64) without this produces an exec format
+        //      error at runtime. Alternative: use ARM64 Fargate (requires changing
+        //      task def runtimePlatform — more complex, deferred to prod hardening)
+        platform: ecr_assets.Platform.LINUX_AMD64,
         exclude: [
+          "backend/node_modules",
+          "backend/cdk.out",
+          "frontend/node_modules",
+          "frontend/.next",
           "cdk_deployment",
           "test_configs",
           "output",
@@ -255,9 +264,12 @@ export class WebCrawlerConstruct extends Construct {
           ".venv",
           ".git",
           "__pycache__",
+          "**/__pycache__",
           "*.md",
           ".DS_Store",
-          "*.pyc",
+          "**/*.pyc",
+          "**/*.js.map",
+          "**/*.d.ts",
         ],
       }
     );
@@ -270,8 +282,11 @@ export class WebCrawlerConstruct extends Construct {
       this,
       "CrawlerTaskDef",
       {
-        memoryLimitMiB: 4096,
-        cpu: 2048,
+        // ADR: 4 vCPU / 8 GB | Rationale: browser-based crawling (Playwright) is
+        //      memory-intensive; 2 vCPU / 4 GB caused slow crawls on JS-heavy sites.
+        //      Alternative: 2 vCPU / 4 GB (rejected — insufficient for concurrent browser tabs)
+        memoryLimitMiB: 8192,
+        cpu: 4096,
         taskRole: this.taskRole,
         executionRole: this.executionRole,
       }

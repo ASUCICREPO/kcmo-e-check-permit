@@ -1,0 +1,31 @@
+# CDK / build artifacts
+backend/node_modules
+backend/cdk.out
+backend/.git
+
+# Frontend — not needed in crawler image
+frontend/
+frontend/node_modules
+frontend/.next
+
+# Python artifacts
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.venv
+venv
+venv311
+
+# Dev/test artifacts
+output/
+test_configs/
+cdk_deployment/
+*.log
+
+# OS
+.DS_Store
+**/.DS_Store
+
+# Docs
+docs/
+*.md

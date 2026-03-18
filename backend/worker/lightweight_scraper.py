@@ -23,6 +23,7 @@ import html2text
 from .config import (
     CrawlResult, ArtifactEntry,
     REQUEST_DELAY, DOC_EXTENSIONS,
+    PDF_CONTENT_TYPES, DOC_CONTENT_TYPES,
 )
 from .storage import StorageBackend
 
@@ -42,6 +43,7 @@ class LightweightScraper:
         include_images: bool = False,
         save_markdown: bool = True,
         browser_fetcher=None,
+        status_callback=None,
     ):
         self.urls = list(dict.fromkeys(urls))  # Deduplicate, preserve order
         self.storage = storage
@@ -49,6 +51,7 @@ class LightweightScraper:
         self.scope_name = scope_name
         self.save_markdown = save_markdown
         self.browser_fetcher = browser_fetcher
+        self.status_callback = status_callback
         self.results: List[CrawlResult] = []
         self.visited: Set[str] = set()
         self.discovered_pdfs: Set[str] = set()  # PDFs found in page HTML during scraping
@@ -101,7 +104,7 @@ class LightweightScraper:
 
     @staticmethod
     def _extract_pdf_links(html: str, base_url: str) -> Set[str]:
-        """Extract PDF URLs from HTML — catches PDFs from various attributes."""
+        """Extract PDF URLs from HTML by file extension (.pdf)."""
         pdfs: Set[str] = set()
         # Standard href, src, and common data attributes
         for m in re.findall(
@@ -178,6 +181,27 @@ class LightweightScraper:
         m = re.search(r"\$\s?\d{1,6}(?:\.\d{2})?", text)
         return m.group(0) if m else None
 
+    def _classify_by_content_type(self, url: str, content_type: str) -> bool:
+        """Check Content-Type and classify URL as PDF/doc. Returns True if classified."""
+        if not content_type:
+            return False
+        ct_lower = content_type.lower().split(";")[0].strip()
+        if ct_lower in PDF_CONTENT_TYPES:
+            self.discovered_pdfs.add(url)
+            return True
+        if ct_lower in DOC_CONTENT_TYPES:
+            self.discovered_docs.add(url)
+            return True
+        if ct_lower == "application/octet-stream":
+            path_lower = urlparse(url).path.lower()
+            if path_lower.endswith(".pdf"):
+                self.discovered_pdfs.add(url)
+                return True
+            if any(path_lower.endswith(ext) for ext in DOC_EXTENSIONS):
+                self.discovered_docs.add(url)
+                return True
+        return False
+
     async def _fetch_page(
         self,
         session: aiohttp.ClientSession,
@@ -186,12 +210,15 @@ class LightweightScraper:
     ) -> Optional[Dict]:
         """Fetch a single page with retry on 429/503."""
         # Use browser fetcher for JS-rendered sites
+        # Note: browser_fetcher.fetch has its own semaphore, no double-lock
         if self.browser_fetcher:
-            async with sem:
-                html = await self.browser_fetcher.fetch(url)
-                if html:
-                    return {"url": url, "html": html, "status": 200}
-                return None
+            html, content_type = await self.browser_fetcher.fetch(url)
+            # Content-Type detection: if URL serves a PDF/doc, classify it
+            if self._classify_by_content_type(url, content_type):
+                return None  # Not a page; it's a document
+            if html:
+                return {"url": url, "html": html, "status": 200}
+            return None
 
         for attempt in range(3):
             async with sem:
@@ -205,6 +232,8 @@ class LightweightScraper:
                         if resp.status == 200:
                             ct = resp.headers.get("content-type", "")
                             if "text/html" not in ct and "text/plain" not in ct:
+                                # Content-Type detection: classify as PDF/doc if applicable
+                                self._classify_by_content_type(url, ct)
                                 return None
                             html = await resp.text()
                             return {"url": url, "html": html, "status": 200}
@@ -294,12 +323,20 @@ class LightweightScraper:
         async with aiohttp.ClientSession() as session:
             for i in range(0, total, 100):
                 batch = self.urls[i:i + 100]
-                results = await asyncio.gather(
-                    *(self._fetch_page(session, u, sem) for u in batch),
-                    return_exceptions=True,
-                )
+                # Stream results with as_completed() — each page uploads to S3 immediately
+                tasks = [
+                    asyncio.ensure_future(self._fetch_page(session, u, sem))
+                    for u in batch
+                ]
+                completed_in_batch = 0
+                for future in asyncio.as_completed(tasks):
+                    try:
+                        r = await future
+                    except Exception:
+                        failed += 1
+                        completed_in_batch += 1
+                        continue
 
-                for r in results:
                     if isinstance(r, dict) and r.get("html"):
                         url = r["url"]
                         html = r["html"]
@@ -321,6 +358,19 @@ class LightweightScraper:
                             self.discovered_images.update(page_images)
                     else:
                         failed += 1
+                    completed_in_batch += 1
+
+                    # Update status every 10 pages (streaming, not batch-barrier)
+                    if completed_in_batch % 10 == 0 and self.status_callback:
+                        self.status_callback({
+                            "pages_scraped": succeeded,
+                            "pages_failed": failed,
+                            "pages_total": total,
+                            "markdown_uploaded": len(self.results),
+                            "pdfs_found": len(self.discovered_pdfs),
+                            "docs_found": len(self.discovered_docs),
+                            "images_found": len(self.discovered_images),
+                        })
 
                 done = min(i + 100, total)
                 action = "saved" if self.save_markdown else "scanned"
@@ -331,6 +381,18 @@ class LightweightScraper:
                     f"{len(self.discovered_docs)} docs, "
                     f"{len(self.discovered_images)} images found)"
                 )
+
+                # Also update status after each chunk completes
+                if self.status_callback:
+                    self.status_callback({
+                        "pages_scraped": succeeded,
+                        "pages_failed": failed,
+                        "pages_total": total,
+                        "markdown_uploaded": len(self.results),
+                        "pdfs_found": len(self.discovered_pdfs),
+                        "docs_found": len(self.discovered_docs),
+                        "images_found": len(self.discovered_images),
+                    })
 
         action = "saved" if self.save_markdown else "scanned (no markdown)"
         print(f"  [SCRAPER] Complete: {succeeded} pages {action}, "
