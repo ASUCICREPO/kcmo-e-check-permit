@@ -17,9 +17,6 @@
     ]
   },
   "context": {
-    "inboundEmailAddress": "inquiries@yourdomain.com",
-    "outboundEmailAddress": "noreply@yourdomain.com",
-    "staffReviewEmail": "staff-review@yourdomain.com",
     "crawlerSeedUrl": "https://www.kcmo.gov/planning",
     "crawlerScopeType": "host",
     "crawlerMaxPages": 5000,
