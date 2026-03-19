@@ -112,8 +112,9 @@ export class KnowledgeBaseStack extends cdk.Stack {
 
     this.knowledgeBaseId = kb.knowledgeBaseId;
 
-    // KB service role needs read access to crawler bucket to ingest kb-documents/
+    // KB service role needs read access to crawler bucket to ingest kb-documents/ and admin-responses/
     crawlerBucket.grantRead(kb.role, 'kb-documents/*');
+    crawlerBucket.grantRead(kb.role, 'admin-responses/*');
 
     // ================================================================
     // S3 Data Source — ingests kb-documents/ from the crawler bucket
@@ -125,7 +126,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         type: 'S3',
         s3Configuration: {
           bucketArn: crawlerBucket.bucketArn,
-          inclusionPrefixes: ['kb-documents/'],
+          inclusionPrefixes: ['kb-documents/', 'admin-responses/'],
         },
       },
       vectorIngestionConfiguration: {
