@@ -43,6 +43,27 @@ const emailConfig = {
   staffReviewEmail:     getEnv('STAFF_REVIEW_EMAIL'),
   allowedSenders,
   originalAccount: getEnv('ORIGINAL_ACCOUNT_ID', ''), // TESTING ONLY — remove for production
+
+  inboundQueueName:  getEnv('INBOUND_QUEUE_NAME',  'kcmo-inbound-queue'),
+  inboundDlqName:    getEnv('INBOUND_DLQ_NAME',    'kcmo-inbound-dlq'),
+  outboundQueueName: getEnv('OUTBOUND_QUEUE_NAME', 'kcmo-outbound-queue'),
+  outboundDlqName:   getEnv('OUTBOUND_DLQ_NAME',   'kcmo-outbound-dlq'),
+  queueVisibilityTimeoutSec: envInt('QUEUE_VISIBILITY_TIMEOUT_SEC', 300),
+  queueRetentionDays:        envInt('QUEUE_RETENTION_DAYS', 4),
+  dlqRetentionDays:          envInt('DLQ_RETENTION_DAYS', 14),
+  dlqMaxReceiveCount:        envInt('DLQ_MAX_RECEIVE_COUNT', 3),
+
+  emailDispatchFunctionName: getEnv('EMAIL_DISPATCH_FUNCTION_NAME', 'kcmo-email-dispatch-service'),
+  emailDispatchTimeoutSec:   envInt('EMAIL_DISPATCH_TIMEOUT_SEC', 300),
+  emailDispatchMemoryMb:     envInt('EMAIL_DISPATCH_MEMORY_MB', 256),
+  emailDispatchBatchSize:    envInt('EMAIL_DISPATCH_BATCH_SIZE', 1),
+
+  emailDispatchLogGroup: getEnv('EMAIL_DISPATCH_LOG_GROUP', '/kcmo-chatbot/email-dispatch'),
+  logRetentionDays:      getEnv('LOG_RETENTION_DAYS', '90'),
+
+  sesRuleSetName:      getEnv('SES_RULE_SET_NAME',     'kcmo-chatbot-rules'),
+  rawEmailPrefix:      getEnv('RAW_EMAIL_PREFIX',      'raw-emails/'),
+  adminResponsePrefix: getEnv('ADMIN_RESPONSE_PREFIX', 'admin-responses/'),
 };
 
 // ================================================================
