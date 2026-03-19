@@ -7,7 +7,6 @@ import {
   SESReceiptStack,              // TESTING ONLY — remove for production
   EmailIngestionOutboundStack,
 } from '../lib/email-ingestion-outbound-stack';
-import { SharedResourcesStack } from '../lib/shared-resources-stack';
 import { CrawlerStack } from '../lib/crawler-stack';
 import { KnowledgeBaseStack } from '../lib/knowledge-base-stack';
 
@@ -81,17 +80,6 @@ const emailConfig = {
   rawEmailPrefix:      getEnv('RAW_EMAIL_PREFIX',       'raw-emails/'),
   adminResponsePrefix: getEnv('ADMIN_RESPONSE_PREFIX',  'admin-responses/'),
 };
-
-// ================================================================
-// Shared Resources Stack
-// Owns: shared S3 bucket (raw-emails/, admin-responses/)
-// Deploy: cdk deploy KcmoChatbotSharedStack
-// ================================================================
-new SharedResourcesStack(app, 'KcmoChatbotSharedStack', {
-  env: cdkEnv,
-  bucketNamePrefix: getEnv('BUCKET_NAME_PREFIX', 'kcmo-chatbot'),
-  description: 'KCMO Chatbot — shared S3 bucket for all pipeline stacks',
-});
 
 // ================================================================
 // Crawler Stack
