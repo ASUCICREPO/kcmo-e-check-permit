@@ -87,7 +87,7 @@ new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
   env,
   emailConfig,
   // PRODUCTION — uncomment to use shared bucket from crawler stack:
-  // chatbotBucket: crawlerStack.crawlerBucket,
+  chatbotBucket: crawlerStack.crawlerBucket,
   description: 'Email ingestion, SQS queues, and outbound Lambda',
 });
 

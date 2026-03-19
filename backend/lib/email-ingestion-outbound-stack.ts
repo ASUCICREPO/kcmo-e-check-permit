@@ -54,7 +54,7 @@ export interface EmailConfig {
 interface EmailIngestionOutboundStackProps extends cdk.StackProps {
   emailConfig: EmailConfig;
   // PRODUCTION — uncomment to receive the shared bucket from crawler stack
-  // chatbotBucket: s3.IBucket;
+  chatbotBucket: s3.IBucket;
 }
 
 // ================================================================
@@ -154,12 +154,15 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     // S3 — Email storage
     // ================================================================
     // TESTING ONLY — own bucket in test account; remove this block for production
-    this.emailBucket = new s3.Bucket(this, 'EmailBucket', {
-      bucketName: `email-storage-${this.account}`,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      removalPolicy: RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-    });
+    // this.emailBucket = new s3.Bucket(this, 'EmailBucket', {
+    //   bucketName: `email-storage-${this.account}`,
+    //   encryption: s3.BucketEncryption.S3_MANAGED,
+    //   removalPolicy: RemovalPolicy.DESTROY,
+    //   autoDeleteObjects: true,
+    // });
+
+    // PRODUCTION — use the shared bucket from crawler stack instead:
+    this.emailBucket = props.chatbotBucket;
 
     // TESTING ONLY — allow SES from original account to write to this bucket
     this.emailBucket.addToResourcePolicy(new iam.PolicyStatement({
@@ -174,9 +177,6 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
         StringEquals: { 'aws:SourceAccount': cfg.originalAccount },
       },
     }));
-
-    // PRODUCTION — use the shared bucket from crawler stack instead:
-    // this.emailBucket = props.chatbotBucket;
 
     // ================================================================
     // SQS — Inbound queue with DLQ
