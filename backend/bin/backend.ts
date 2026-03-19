@@ -152,4 +152,4 @@ kbStack.addDependency(emailStack);
 //   - Daily cron:   syncs admin-responses/
 // ================================================================
 crawlerStack.addKbSync(kbStack.knowledgeBaseId, kbStack.dataSourceId);
-crawlerStack.addDependency(kbStack);
+
