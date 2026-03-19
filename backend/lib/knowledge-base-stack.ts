@@ -201,7 +201,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
       }),
       environment: {
         KNOWLEDGE_BASE_ID:    kb.knowledgeBaseId,
-        BEDROCK_MODEL_ARN:    `arn:aws:bedrock:${this.region}::foundation-model/${cfg.bedrockModelId}`,
+        BEDROCK_MODEL_ARN:    `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`,
         OUTBOUND_QUEUE_URL:   `https://sqs.${this.region}.amazonaws.com/${this.account}/${cfg.outboundQueueName}`,
         CHATBOT_BUCKET_NAME:  chatbotBucket.bucketName,
         LOGS_BUCKET_NAME:     logsBucket.bucketName,
@@ -221,10 +221,12 @@ export class KnowledgeBaseStack extends cdk.Stack {
         'bedrock:RetrieveAndGenerate',
         'bedrock:Retrieve',
         'bedrock:InvokeModel',
+        'bedrock:GetInferenceProfile',
+        'bedrock:ListInferenceProfiles',
       ],
       resources: [
         kb.knowledgeBaseArn,
-        `arn:aws:bedrock:${this.region}::foundation-model/${cfg.bedrockModelId}`,
+        `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`,
       ],
     }));
 
