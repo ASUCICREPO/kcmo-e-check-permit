@@ -76,6 +76,7 @@ new SESReceiptStack(app, 'SESReceiptStack', {
   inboundEmailAddress: emailConfig.inboundEmailAddress,
   outboundEmailAddress: emailConfig.outboundEmailAddress,
   newAccountId: getEnv('TEST_ACCOUNT_ID'), // TESTING ONLY — explicit test account ID from .env
+  chatbotBucketName: crawlerStack.crawlerBucket.bucketName,
   description: 'SES receipt rules and cross-account send role (original account)',
 });
 

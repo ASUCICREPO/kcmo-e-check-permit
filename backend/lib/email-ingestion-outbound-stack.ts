@@ -67,42 +67,50 @@ interface SESReceiptStackProps extends cdk.StackProps {
   inboundEmailAddress: string;
   outboundEmailAddress: string;
   newAccountId: string;
+  chatbotBucketName: string;
 }
 
 export class SESReceiptStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: SESReceiptStackProps) {
     super(scope, id, props);
 
-    const { inboundEmailAddress, outboundEmailAddress, newAccountId } = props;
+    const { inboundEmailAddress, outboundEmailAddress, newAccountId, chatbotBucketName } = props;
 
-    const crossAccountBucket = s3.Bucket.fromBucketName(
-      this, 'CrossAccountBucket',
+    // Email stack's own bucket — for raw inbound emails
+    const emailBucket = s3.Bucket.fromBucketName(
+      this, 'CrossAccountEmailBucket',
       `email-storage-${newAccountId}`,
+    );
+
+    // Crawler's shared bucket — for admin-responses
+    const chatbotBucket = s3.Bucket.fromBucketName(
+      this, 'CrossAccountChatbotBucket',
+      chatbotBucketName,
     );
 
     const ruleSet = new ses.ReceiptRuleSet(this, 'EmailRuleSet', {
       receiptRuleSetName: 'email-ingestion-rules',
     });
 
-    // Citizen inquiries → raw-emails/
+    // Citizen inquiries → raw-emails/ (email bucket)
     ruleSet.addRule('InboundRule', {
       recipients: [inboundEmailAddress],
       actions: [
         new ses_actions.S3({
-          bucket: crossAccountBucket,
+          bucket: emailBucket,
           objectKeyPrefix: 'raw-emails/',
         }),
       ],
       scanEnabled: true,
     });
 
-    // Staff-approved responses (CC'd by staff) → kb-responses/
+    // Staff-approved responses (CC'd by staff) → admin-responses/ (chatbot bucket)
     ruleSet.addRule('KbResponseRule', {
       recipients: [outboundEmailAddress],
       actions: [
         new ses_actions.S3({
-          bucket: crossAccountBucket,
-          objectKeyPrefix: 'kb-responses/',
+          bucket: chatbotBucket,
+          objectKeyPrefix: 'admin-responses/',
         }),
       ],
       scanEnabled: true,
@@ -133,7 +141,8 @@ export class SESReceiptStack extends cdk.Stack {
 //       SQS queues, inbound processor Lambda, outbound dispatch Lambda
 // ================================================================
 export class EmailIngestionOutboundStack extends cdk.Stack {
-  public readonly emailBucket: s3.IBucket;
+  public readonly emailBucket: s3.Bucket;
+  public readonly chatbotBucket: s3.IBucket;
   public readonly inboundQueue: sqs.Queue;
   public readonly outboundQueue: sqs.Queue;
   public readonly processorFn: lambda.Function;
@@ -151,28 +160,36 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
       : lambda.Architecture.X86_64;
 
     // ================================================================
-    // S3 — Email storage
+    // S3 — Email storage (two buckets)
     // ================================================================
-    // TESTING ONLY — own bucket in test account; remove this block for production
-    // this.emailBucket = new s3.Bucket(this, 'EmailBucket', {
-    //   bucketName: `email-storage-${this.account}`,
-    //   encryption: s3.BucketEncryption.S3_MANAGED,
-    //   removalPolicy: RemovalPolicy.DESTROY,
-    //   autoDeleteObjects: true,
-    // });
+    // Own bucket for raw inbound emails
+    this.emailBucket = new s3.Bucket(this, 'EmailBucket', {
+      bucketName: `email-storage-${this.account}`,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
 
-    // PRODUCTION — use the shared bucket from crawler stack instead:
-    this.emailBucket = props.chatbotBucket;
+    // Shared crawler bucket for admin-responses (staff-approved replies)
+    this.chatbotBucket = props.chatbotBucket;
 
-    // TESTING ONLY — allow SES from original account to write to this bucket
+    // TESTING ONLY — allow SES from original account to write to both buckets
     this.emailBucket.addToResourcePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       principals: [new iam.ServicePrincipal('ses.amazonaws.com')],
       actions: ['s3:PutObject'],
-      resources: [
-        this.emailBucket.arnForObjects('raw-emails/*'),
-        this.emailBucket.arnForObjects('kb-responses/*'),
-      ],
+      resources: [this.emailBucket.arnForObjects('raw-emails/*')],
+      conditions: {
+        StringEquals: { 'aws:SourceAccount': cfg.originalAccount },
+      },
+    }));
+
+    this.chatbotBucket.addToResourcePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      principals: [new iam.ServicePrincipal('ses.amazonaws.com')],
+      actions: ['s3:PutObject'],
+      resources: [this.chatbotBucket.arnForObjects('admin-responses/*')],
       conditions: {
         StringEquals: { 'aws:SourceAccount': cfg.originalAccount },
       },
@@ -320,7 +337,7 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     // ruleSet.addRule('KbResponseRule', {
     //   recipients: [cfg.outboundEmailAddress],
     //   actions: [
-    //     new ses_actions.S3({ bucket: this.emailBucket, objectKeyPrefix: 'kb-responses/' }),
+    //     new ses_actions.S3({ bucket: this.emailBucket, objectKeyPrefix: 'admin-responses/' }),
     //   ],
     //   scanEnabled: true,
     // });
