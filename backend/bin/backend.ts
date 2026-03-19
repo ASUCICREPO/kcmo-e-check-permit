@@ -117,7 +117,7 @@ if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '')) {
 // Owns: SES rules, inbound/outbound SQS queues, email dispatch Lambda
 // Deploy: cdk deploy EmailIngestionStack
 // ================================================================
-new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
+const emailStack = new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
   env: cdkEnv,
   emailConfig,
   chatbotBucket: crawlerStack.crawlerBucket,
@@ -128,20 +128,21 @@ new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
 // Knowledge Base Stack  ← AI reading and responding (Ankitha)
 // Owns: S3 vector store, Bedrock KB, S3 data source, S3 logs bucket,
 //       response generator Lambda
-// Imports internally: crawler bucket (Fn.importValue), email bucket
-//       (by name from CHATBOT_BUCKET_NAME), SQS queues (by name)
+// Props: emailBucket, inboundQueue, outboundQueue (from EmailIngestionStack),
+//        crawlerBucket (from CrawlerStack)
 // Exports: KcmoKnowledgeBaseId, KcmoDataSourceId
 // Deploy: cdk deploy KcmoChatbotKBStack
 // ================================================================
 const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
   env: cdkEnv,
+  emailBucket: emailStack.emailBucket,
+  inboundQueue: emailStack.inboundQueue,
+  outboundQueue: emailStack.outboundQueue,
+  crawlerBucket: crawlerStack.crawlerBucket,
   kbConfig: {
     knowledgeBaseName:  getEnv('KNOWLEDGE_BASE_NAME', 'kcmo-knowledge-base'),
     bedrockModelId:     getEnv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-6'),
-    chatbotBucketName:  getEnv('CHATBOT_BUCKET_NAME'),
     allowedSenders:     getEnv('ALLOWED_SENDERS', ''),
-    inboundQueueName:   getEnv('INBOUND_QUEUE_NAME',  'kcmo-inbound-queue'),
-    outboundQueueName:  getEnv('OUTBOUND_QUEUE_NAME', 'kcmo-outbound-queue'),
 
     responseGeneratorFunctionName: getEnv('RESPONSE_GENERATOR_FUNCTION_NAME', 'kcmo-response-generator'),
     responseGeneratorTimeoutSec:   envInt('RESPONSE_GENERATOR_TIMEOUT_SEC', 300),
@@ -151,3 +152,4 @@ const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
   description: 'KCMO Chatbot — Bedrock KB (S3 vectors), response generator Lambda',
 });
 kbStack.addDependency(crawlerStack);
+kbStack.addDependency(emailStack);

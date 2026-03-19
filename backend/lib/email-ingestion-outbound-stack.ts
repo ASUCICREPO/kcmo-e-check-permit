@@ -166,6 +166,7 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
       bucketName: `email-storage-${this.account}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       removalPolicy: RemovalPolicy.DESTROY,
       autoDeleteObjects: true,
     });

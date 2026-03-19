@@ -15,21 +15,14 @@ import { bedrock, s3vectors } from '@cdklabs/generative-ai-cdk-constructs';
 
 // ---------------------------------------------------------------
 // Configuration interface — all values resolved in bin/backend.ts
-// from .env / cdk.json context. No cross-stack CDK construct refs
-// are passed as props; cross-stack values are imported internally
-// via Fn.importValue or ARN construction.
+// from .env / cdk.json context. Cross-stack CDK construct refs
+// (emailBucket, inboundQueue, outboundQueue) are passed as props.
 // ---------------------------------------------------------------
 export interface KbConfig {
   /** Bedrock KB name */
   knowledgeBaseName: string;
   /** Foundation model for answer synthesis — must be enabled in Bedrock Model Access */
   bedrockModelId: string;
-  /** Existing S3 bucket name that holds raw-emails/ (from EmailIngestionStack) */
-  chatbotBucketName: string;
-  /** Inbound SQS queue name (must match EmailStack's queue name) */
-  inboundQueueName: string;
-  /** Outbound SQS queue name (must match EmailStack's queue name) */
-  outboundQueueName: string;
   /** Comma-separated list of allowed sender emails (empty = allow all) */
   allowedSenders?: string;
   /** Response Generator Lambda tuning */
@@ -41,6 +34,14 @@ export interface KbConfig {
 
 export interface KnowledgeBaseStackProps extends cdk.StackProps {
   kbConfig: KbConfig;
+  /** Email bucket from EmailIngestionStack — holds raw-emails/ */
+  emailBucket: s3.IBucket;
+  /** Inbound SQS queue from EmailIngestionStack — triggers response generator */
+  inboundQueue: sqs.IQueue;
+  /** Outbound SQS queue from EmailIngestionStack — receives draft responses */
+  outboundQueue: sqs.IQueue;
+  /** Crawler bucket from CrawlerStack — holds kb-documents/ for KB ingestion */
+  crawlerBucket: s3.IBucket;
 }
 
 export class KnowledgeBaseStack extends cdk.Stack {
@@ -62,43 +63,16 @@ export class KnowledgeBaseStack extends cdk.Stack {
       : lambda.Architecture.X86_64;
 
     // ================================================================
-    // Cross-stack imports — resolved at deploy time via CloudFormation
-    // exports from the already-deployed SharedStack and CrawlerStack.
-    //
-    // SharedStack  exports: KcmoChatbotBucketArn, KcmoChatbotBucketName
-    // CrawlerStack exports: KcmoCrawlerBucketArn,  KcmoCrawlerBucketName
+    // Cross-stack references
+    // emailBucket:   passed as prop from EmailIngestionStack (raw-emails/)
+    // inboundQueue:  passed as prop from EmailIngestionStack
+    // outboundQueue: passed as prop from EmailIngestionStack
+    // crawlerBucket: passed as prop from CrawlerStack (kb-documents/)
     // ================================================================
-    // Existing email bucket from EmailIngestionStack — looked up by name
-    const chatbotBucket = s3.Bucket.fromBucketName(
-      this,
-      'ImportedChatbotBucket',
-      cfg.chatbotBucketName,
-    );
-
-    const crawlerBucket = s3.Bucket.fromBucketAttributes(
-      this,
-      'ImportedCrawlerBucket',
-      {
-        bucketArn:  cdk.Fn.importValue('KcmoCrawlerBucketArn'),
-        bucketName: cdk.Fn.importValue('KcmoCrawlerBucketName'),
-      },
-    );
-
-    // ================================================================
-    // SQS queue references — looked up by ARN constructed from queue
-    // name + account + region (the queues are owned by EmailStack).
-    // ================================================================
-    const inboundQueue = sqs.Queue.fromQueueArn(
-      this,
-      'ImportedInboundQueue',
-      `arn:aws:sqs:${this.region}:${this.account}:${cfg.inboundQueueName}`,
-    );
-
-    const outboundQueue = sqs.Queue.fromQueueArn(
-      this,
-      'ImportedOutboundQueue',
-      `arn:aws:sqs:${this.region}:${this.account}:${cfg.outboundQueueName}`,
-    );
+    const emailBucket = props.emailBucket;
+    const inboundQueue = props.inboundQueue;
+    const outboundQueue = props.outboundQueue;
+    const crawlerBucket = props.crawlerBucket;
 
     // ================================================================
     // S3 Vector Store — the vector store backend for the Bedrock KB.
@@ -150,7 +124,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
       dataSourceConfiguration: {
         type: 'S3',
         s3Configuration: {
-          bucketArn: cdk.Fn.importValue('KcmoCrawlerBucketArn'),
+          bucketArn: crawlerBucket.bucketArn,
           inclusionPrefixes: ['kb-documents/'],
         },
       },
@@ -171,6 +145,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
     const logsBucket = new s3.Bucket(this, 'LogsBucket', {
       bucketName: `kcmo-chatbot-logs-${this.account}-${this.region}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       removalPolicy: RemovalPolicy.RETAIN,
       lifecycleRules: [
@@ -204,8 +179,8 @@ export class KnowledgeBaseStack extends cdk.Stack {
       environment: {
         KNOWLEDGE_BASE_ID:    kb.knowledgeBaseId,
         BEDROCK_MODEL_ARN:    `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`,
-        OUTBOUND_QUEUE_URL:   `https://sqs.${this.region}.amazonaws.com/${this.account}/${cfg.outboundQueueName}`,
-        CHATBOT_BUCKET_NAME:  chatbotBucket.bucketName,
+        OUTBOUND_QUEUE_URL:   outboundQueue.queueUrl,
+        EMAIL_BUCKET_NAME:    emailBucket.bucketName,
         LOGS_BUCKET_NAME:     logsBucket.bucketName,
         ALLOWED_SENDERS:      cfg.allowedSenders ?? '',
       },
@@ -225,7 +200,6 @@ export class KnowledgeBaseStack extends cdk.Stack {
         'bedrock:Retrieve',
         'bedrock:InvokeModel',
         'bedrock:GetInferenceProfile',
-        'bedrock:ListInferenceProfiles',
       ],
       resources: [
         kb.knowledgeBaseArn,
@@ -233,8 +207,8 @@ export class KnowledgeBaseStack extends cdk.Stack {
       ],
     }));
 
-    // IAM: read raw emails from shared chatbot bucket
-    chatbotBucket.grantRead(responseGeneratorFn, 'raw-emails/*');
+    // IAM: read raw emails from email bucket
+    emailBucket.grantRead(responseGeneratorFn, 'raw-emails/*');
 
     // IAM: publish drafts to outbound queue
     outboundQueue.grantSendMessages(responseGeneratorFn);

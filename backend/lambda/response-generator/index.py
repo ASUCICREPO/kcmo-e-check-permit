@@ -30,7 +30,7 @@ bedrock_agent_runtime = boto3.client('bedrock-agent-runtime')
 KNOWLEDGE_BASE_ID   = os.environ['KNOWLEDGE_BASE_ID']
 BEDROCK_MODEL_ARN   = os.environ['BEDROCK_MODEL_ARN']
 OUTBOUND_QUEUE_URL  = os.environ['OUTBOUND_QUEUE_URL']
-CHATBOT_BUCKET_NAME = os.environ['CHATBOT_BUCKET_NAME']
+EMAIL_BUCKET_NAME   = os.environ['EMAIL_BUCKET_NAME']
 LOGS_BUCKET_NAME    = os.environ['LOGS_BUCKET_NAME']
 
 _raw = os.environ.get('ALLOWED_SENDERS', '')
@@ -218,7 +218,6 @@ def _process_s3_record(s3_record: dict) -> None:
         if addr.lower() not in ALLOWED_SENDERS:
             logger.warning(json.dumps({
                 'event': 'unauthorized_sender_rejected',
-                'sender': sender,
                 'key': key,
             }))
             return
@@ -233,7 +232,6 @@ def _process_s3_record(s3_record: dict) -> None:
     logger.info(json.dumps({
         'event': 'draft_published',
         'email_id': key,
-        'sender': sender,
         'subject': subject,
         'draft_length': len(draft),
     }))
