@@ -118,7 +118,6 @@ def _generate_draft(subject: str, body: str) -> str:
                         'textInferenceConfig': {
                             'maxTokens': 1024,
                             'temperature': 0.3,
-                            'topP': 0.9,
                         },
                     },
                 },
