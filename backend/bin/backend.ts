@@ -98,7 +98,7 @@ const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
 // Remove for production.
 // Deploy: cdk deploy SESReceiptStack --profile original
 // ================================================================
-if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '')) {
+if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '') && getEnv('CRAWLER_BUCKET_NAME', '')) {
   new SESReceiptStack(app, 'SESReceiptStack', {
     env: {
       account: getEnv('ORIGINAL_ACCOUNT_ID', ''),

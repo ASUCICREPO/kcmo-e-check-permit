@@ -7,7 +7,6 @@ node_modules
 *.js
 *.d.ts
 !jest.config.js
-!bin/*.js
 
 # CDK output
 cdk.out/
