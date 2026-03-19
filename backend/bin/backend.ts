@@ -58,7 +58,7 @@ const emailConfig = {
   outboundEmailAddress: getEnv('OUTBOUND_EMAIL_ADDRESS'),
   staffReviewEmail:     getEnv('STAFF_REVIEW_EMAIL'),
   allowedSenders,
-  originalAccount: getEnv('ORIGINAL_ACCOUNT_ID'), // TESTING ONLY — remove for production
+  originalAccount: getEnv('ORIGINAL_ACCOUNT_ID', ''), // TESTING ONLY — remove for production
 
   inboundQueueName:  getEnv('INBOUND_QUEUE_NAME',  'kcmo-inbound-queue'),
   inboundDlqName:    getEnv('INBOUND_DLQ_NAME',    'kcmo-inbound-dlq'),
@@ -94,36 +94,6 @@ new SharedResourcesStack(app, 'KcmoChatbotSharedStack', {
 });
 
 // ================================================================
-// TESTING ONLY — SES Receipt Stack (original account)
-// Remove for production.
-// Deploy: cdk deploy SESReceiptStack --profile original
-// ================================================================
-new SESReceiptStack(app, 'SESReceiptStack', {
-  env: {
-    account: getEnv('ORIGINAL_ACCOUNT_ID'),
-    region:  getEnv('ORIGINAL_ACCOUNT_REGION', 'us-east-1'),
-  },
-  inboundEmailAddress:  emailConfig.inboundEmailAddress,
-  outboundEmailAddress: emailConfig.outboundEmailAddress,
-  newAccountId: getEnv('TEST_ACCOUNT_ID'), // TESTING ONLY — explicit test account ID from .env
-  chatbotBucketName: crawlerStack.crawlerBucket.bucketName,
-  description: 'SES receipt rules and cross-account send role (original account)',
-});
-
-// ================================================================
-// Email Ingestion & Outbound Stack
-// Owns: SES rules, inbound/outbound SQS queues, email dispatch Lambda
-// Deploy: cdk deploy EmailIngestionStack
-// ================================================================
-new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
-  env: cdkEnv,
-  emailConfig,
-  // PRODUCTION — uncomment to use shared bucket from crawler stack:
-  chatbotBucket: crawlerStack.crawlerBucket,
-  description: 'Email ingestion, SQS queues, and outbound Lambda',
-});
-
-// ================================================================
 // Crawler Stack
 // Owns: ECS Fargate web crawler, EventBridge weekly schedule, S3 bucket
 // Writes crawled docs to s3://crawler-bucket/kb-documents/
@@ -133,6 +103,37 @@ new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
 const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
   env: cdkEnv,
   description: 'KCMO Chatbot — ECS Fargate web crawler with EventBridge weekly trigger',
+});
+
+// ================================================================
+// TESTING ONLY — SES Receipt Stack (original account)
+// Remove for production.
+// Deploy: cdk deploy SESReceiptStack --profile original
+// ================================================================
+if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '')) {
+  new SESReceiptStack(app, 'SESReceiptStack', {
+    env: {
+      account: getEnv('ORIGINAL_ACCOUNT_ID', ''),
+      region:  getEnv('ORIGINAL_ACCOUNT_REGION', 'us-east-1'),
+    },
+    inboundEmailAddress:  emailConfig.inboundEmailAddress,
+    outboundEmailAddress: emailConfig.outboundEmailAddress,
+    newAccountId: getEnv('TEST_ACCOUNT_ID', ''),
+    chatbotBucketName: crawlerStack.crawlerBucket.bucketName,
+    description: 'SES receipt rules and cross-account send role (original account)',
+  });
+}
+
+// ================================================================
+// Email Ingestion & Outbound Stack
+// Owns: SES rules, inbound/outbound SQS queues, email dispatch Lambda
+// Deploy: cdk deploy EmailIngestionStack
+// ================================================================
+new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
+  env: cdkEnv,
+  emailConfig,
+  chatbotBucket: crawlerStack.crawlerBucket,
+  description: 'Email ingestion, SQS queues, and outbound Lambda',
 });
 
 // ================================================================
