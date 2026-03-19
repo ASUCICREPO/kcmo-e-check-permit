@@ -33,6 +33,9 @@ OUTBOUND_QUEUE_URL  = os.environ['OUTBOUND_QUEUE_URL']
 CHATBOT_BUCKET_NAME = os.environ['CHATBOT_BUCKET_NAME']
 LOGS_BUCKET_NAME    = os.environ['LOGS_BUCKET_NAME']
 
+_raw = os.environ.get('ALLOWED_SENDERS', '')
+ALLOWED_SENDERS = {s.strip().lower() for s in _raw.split(',') if s.strip()}
+
 # Prompt injected into the RetrieveAndGenerate call.
 # $search_results$ and $query$ are Bedrock template variables.
 _PROMPT_TEMPLATE = """\
@@ -208,6 +211,18 @@ def _process_s3_record(s3_record: dict) -> None:
             'key': key,
         }))
         return
+
+    # Allowed senders check (skip if list is empty — allow all)
+    if ALLOWED_SENDERS:
+        import email.utils as email_utils
+        _, addr = email_utils.parseaddr(sender)
+        if addr.lower() not in ALLOWED_SENDERS:
+            logger.warning(json.dumps({
+                'event': 'unauthorized_sender_rejected',
+                'sender': sender,
+                'key': key,
+            }))
+            return
 
     # Generate AI draft via Bedrock KB
     draft = _generate_draft(subject, body)

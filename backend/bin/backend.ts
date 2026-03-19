@@ -107,7 +107,7 @@ if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '')) {
     inboundEmailAddress:  emailConfig.inboundEmailAddress,
     outboundEmailAddress: emailConfig.outboundEmailAddress,
     newAccountId: getEnv('TEST_ACCOUNT_ID', ''),
-    chatbotBucketName: crawlerStack.crawlerBucket.bucketName,
+    chatbotBucketName: getEnv('CRAWLER_BUCKET_NAME', ''),
     description: 'SES receipt rules and cross-account send role (original account)',
   });
 }
@@ -139,6 +139,7 @@ const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
     knowledgeBaseName:  getEnv('KNOWLEDGE_BASE_NAME', 'kcmo-knowledge-base'),
     bedrockModelId:     getEnv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-6'),
     chatbotBucketName:  getEnv('CHATBOT_BUCKET_NAME'),
+    allowedSenders:     getEnv('ALLOWED_SENDERS', ''),
     inboundQueueName:   getEnv('INBOUND_QUEUE_NAME',  'kcmo-inbound-queue'),
     outboundQueueName:  getEnv('OUTBOUND_QUEUE_NAME', 'kcmo-outbound-queue'),
 

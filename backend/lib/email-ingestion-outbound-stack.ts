@@ -145,7 +145,6 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
   public readonly chatbotBucket: s3.IBucket;
   public readonly inboundQueue: sqs.Queue;
   public readonly outboundQueue: sqs.Queue;
-  public readonly processorFn: lambda.Function;
   public readonly outboundFn: lambda.Function;
 
   constructor(scope: Construct, id: string, props: EmailIngestionOutboundStackProps) {
@@ -237,36 +236,6 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
     });
 
     // ================================================================
-    // Lambda — Inbound Email Processor (response-generator)
-    // ================================================================
-    const processorLogGroup = new logs.LogGroup(this, 'EmailProcessorLogs', {
-      logGroupName: '/aws/lambda/email-processor',
-      retention: logs.RetentionDays.THREE_MONTHS,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
-    this.processorFn = new lambda.Function(this, 'EmailProcessor', {
-      functionName: 'email-processor',
-      runtime: lambda.Runtime.PYTHON_3_12,
-      architecture: lambdaArch,
-      handler: 'index.handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'response-generator')),
-      timeout: Duration.seconds(300),
-      memorySize: 256,
-      logGroup: processorLogGroup,
-      environment: {
-        EMAIL_BUCKET: this.emailBucket.bucketName,
-        ALLOWED_SENDERS: cfg.allowedSenders.length > 0 ? cfg.allowedSenders.join(',') : '',
-        OUTBOUND_QUEUE_URL: this.outboundQueue.queueUrl,
-      },
-    });
-
-    this.processorFn.addEventSource(
-      new lambda_event_sources.SqsEventSource(this.inboundQueue, { batchSize: 1 }),
-    );
-
-    this.emailBucket.grantRead(this.processorFn);
-    this.outboundQueue.grantSendMessages(this.processorFn);
 
     // ================================================================
     // Lambda — Outbound Email Dispatch

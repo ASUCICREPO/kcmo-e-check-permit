@@ -30,6 +30,8 @@ export interface KbConfig {
   inboundQueueName: string;
   /** Outbound SQS queue name (must match EmailStack's queue name) */
   outboundQueueName: string;
+  /** Comma-separated list of allowed sender emails (empty = allow all) */
+  allowedSenders?: string;
   /** Response Generator Lambda tuning */
   responseGeneratorFunctionName: string;
   responseGeneratorTimeoutSec: number;
@@ -205,6 +207,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         OUTBOUND_QUEUE_URL:   `https://sqs.${this.region}.amazonaws.com/${this.account}/${cfg.outboundQueueName}`,
         CHATBOT_BUCKET_NAME:  chatbotBucket.bucketName,
         LOGS_BUCKET_NAME:     logsBucket.bucketName,
+        ALLOWED_SENDERS:      cfg.allowedSenders ?? '',
       },
     });
 
