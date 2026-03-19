@@ -10,20 +10,11 @@ import {
 import { CrawlerStack } from '../lib/crawler-stack';
 import { KnowledgeBaseStack } from '../lib/knowledge-base-stack';
 
-// ---------------------------------------------------------------
-// Load .env from backend root — populates process.env before
-// any config is read below.
-// ---------------------------------------------------------------
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
-// ---------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------
 function getEnv(key: string, fallback?: string): string {
   const value = process.env[key] ?? fallback;
-  if (value === undefined) {
-    throw new Error(`Missing required environment variable: ${key}`);
-  }
+  if (value === undefined) throw new Error(`Missing required environment variable: ${key}`);
   return value;
 }
 
@@ -32,9 +23,6 @@ function envInt(key: string, fallback: number): number {
   return raw !== undefined ? parseInt(raw, 10) : fallback;
 }
 
-// ---------------------------------------------------------------
-// CDK App
-// ---------------------------------------------------------------
 const app = new cdk.App();
 
 // ADR: Explicit env binding for account/region
@@ -46,9 +34,6 @@ const cdkEnv = {
   region:  process.env.CDK_DEFAULT_REGION,
 };
 
-// ---------------------------------------------------------------
-// Email config (from .env)
-// ---------------------------------------------------------------
 const allowedSendersRaw = process.env.ALLOWED_SENDERS ?? '';
 const allowedSenders = allowedSendersRaw ? allowedSendersRaw.split(',').map(s => s.trim()) : [];
 
@@ -76,17 +61,30 @@ const emailConfig = {
   emailDispatchLogGroup: getEnv('EMAIL_DISPATCH_LOG_GROUP', '/kcmo-chatbot/email-dispatch'),
   logRetentionDays:      getEnv('LOG_RETENTION_DAYS', '90'),
 
-  sesRuleSetName:      getEnv('SES_RULE_SET_NAME',      'kcmo-chatbot-rules'),
-  rawEmailPrefix:      getEnv('RAW_EMAIL_PREFIX',       'raw-emails/'),
-  adminResponsePrefix: getEnv('ADMIN_RESPONSE_PREFIX',  'admin-responses/'),
+  sesRuleSetName:      getEnv('SES_RULE_SET_NAME',     'kcmo-chatbot-rules'),
+  rawEmailPrefix:      getEnv('RAW_EMAIL_PREFIX',      'raw-emails/'),
+  adminResponsePrefix: getEnv('ADMIN_RESPONSE_PREFIX', 'admin-responses/'),
 };
 
 // ================================================================
-// Crawler Stack
-// Owns: ECS Fargate web crawler, EventBridge weekly schedule, S3 bucket
-// Writes crawled docs to s3://crawler-bucket/kb-documents/
-// Exports: KcmoCrawlerBucketArn, KcmoCrawlerBucketName
-// Deploy: cdk deploy KcmoChatbotCrawlerStack
+// Stack instantiation order:
+//   1. CrawlerStack        — owns the shared S3 bucket
+//   2. EmailIngestionStack — needs crawlerBucket
+//   3. KnowledgeBaseStack  — needs emailBucket, queues, crawlerBucket
+//
+// ADR: CrawlerStack receives KB IDs via addKbSync() after KBStack is ready
+// Rationale: CrawlerStack must be instantiated first (owns the bucket that
+//   EmailStack and KBStack both need), but the KB sync Lambda needs IDs
+//   from KBStack. Passing them as constructor props would create a circular
+//   dependency. A post-instantiation method breaks the cycle cleanly.
+// Alternative: Fn.importValue (rejected — both stacks are in the same app,
+//   direct prop passing is safer and type-checked)
+// ================================================================
+
+// ================================================================
+// 1. Crawler Stack
+// Owns: ECS Fargate web crawler, EventBridge weekly schedule, S3 bucket,
+//       KB sync Lambda (wired after KBStack via addKbSync())
 // ================================================================
 const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
   env: cdkEnv,
@@ -96,7 +94,6 @@ const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
 // ================================================================
 // TESTING ONLY — SES Receipt Stack (original account)
 // Remove for production.
-// Deploy: cdk deploy SESReceiptStack --profile original
 // ================================================================
 if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '') && getEnv('CRAWLER_BUCKET_NAME', '')) {
   new SESReceiptStack(app, 'SESReceiptStack', {
@@ -106,16 +103,15 @@ if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '') && getEnv
     },
     inboundEmailAddress:  emailConfig.inboundEmailAddress,
     outboundEmailAddress: emailConfig.outboundEmailAddress,
-    newAccountId: getEnv('TEST_ACCOUNT_ID', ''),
+    newAccountId:      getEnv('TEST_ACCOUNT_ID', ''),
     chatbotBucketName: getEnv('CRAWLER_BUCKET_NAME', ''),
     description: 'SES receipt rules and cross-account send role (original account)',
   });
 }
 
 // ================================================================
-// Email Ingestion & Outbound Stack
-// Owns: SES rules, inbound/outbound SQS queues, email dispatch Lambda
-// Deploy: cdk deploy EmailIngestionStack
+// 2. Email Ingestion & Outbound Stack
+// Owns: S3 email bucket, SQS queues, inbound processor Lambda, outbound dispatch Lambda
 // ================================================================
 const emailStack = new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
   env: cdkEnv,
@@ -123,27 +119,22 @@ const emailStack = new EmailIngestionOutboundStack(app, 'EmailIngestionStack', {
   chatbotBucket: crawlerStack.crawlerBucket,
   description: 'Email ingestion, SQS queues, and outbound Lambda',
 });
+emailStack.addDependency(crawlerStack);
 
 // ================================================================
-// Knowledge Base Stack  ← AI reading and responding (Ankitha)
-// Owns: S3 vector store, Bedrock KB, S3 data source, S3 logs bucket,
-//       response generator Lambda
-// Props: emailBucket, inboundQueue, outboundQueue (from EmailIngestionStack),
-//        crawlerBucket (from CrawlerStack)
-// Exports: KcmoKnowledgeBaseId, KcmoDataSourceId
-// Deploy: cdk deploy KcmoChatbotKBStack
+// 3. Knowledge Base Stack
+// Owns: S3 vector store, Bedrock KB, S3 data source, response generator Lambda
 // ================================================================
 const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
   env: cdkEnv,
-  emailBucket: emailStack.emailBucket,
-  inboundQueue: emailStack.inboundQueue,
+  emailBucket:   emailStack.emailBucket,
+  inboundQueue:  emailStack.inboundQueue,
   outboundQueue: emailStack.outboundQueue,
   crawlerBucket: crawlerStack.crawlerBucket,
   kbConfig: {
-    knowledgeBaseName:  getEnv('KNOWLEDGE_BASE_NAME', 'kcmo-knowledge-base'),
-    bedrockModelId:     getEnv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-6'),
-    allowedSenders:     getEnv('ALLOWED_SENDERS', ''),
-
+    knowledgeBaseName: getEnv('KNOWLEDGE_BASE_NAME', 'kcmo-knowledge-base'),
+    bedrockModelId:    getEnv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-6'),
+    allowedSenders:    getEnv('ALLOWED_SENDERS', ''),
     responseGeneratorFunctionName: getEnv('RESPONSE_GENERATOR_FUNCTION_NAME', 'kcmo-response-generator'),
     responseGeneratorTimeoutSec:   envInt('RESPONSE_GENERATOR_TIMEOUT_SEC', 300),
     responseGeneratorMemoryMb:     envInt('RESPONSE_GENERATOR_MEMORY_MB', 512),
@@ -153,3 +144,12 @@ const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
 });
 kbStack.addDependency(crawlerStack);
 kbStack.addDependency(emailStack);
+
+// ================================================================
+// Wire KB sync Lambda into CrawlerStack now that KBStack IDs are known.
+// CrawlerStack.addKbSync() creates the Lambda + two EventBridge rules:
+//   - Monthly cron: syncs kb-documents/
+//   - Daily cron:   syncs admin-responses/
+// ================================================================
+crawlerStack.addKbSync(kbStack.knowledgeBaseId, kbStack.dataSourceId);
+

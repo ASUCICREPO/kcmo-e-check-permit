@@ -255,45 +255,8 @@ export class CrawlerStack extends cdk.Stack {
       scheduleRules[ruleIndex].addTarget(makeTarget(crawlerJobs[i]));
     }
 
-    // ================================================================
-    // KB Sync Lambda — TEMPORARILY COMMENTED OUT
-    // Uncomment once teammate deploys the KB stack and exports:
-    //   exportName: 'KcmoKnowledgeBaseId'
-    //   exportName: 'KcmoDataSourceId'
-    // ================================================================
-    // const kbSyncSchedule: string = this.node.tryGetContext('kbSyncSchedule') ?? 'cron(0 4 ? * SUN *)';
-    // const knowledgeBaseId = cdk.Fn.importValue('KcmoKnowledgeBaseId');
-    // const dataSourceId = cdk.Fn.importValue('KcmoDataSourceId');
-    // const hostArch = os.arch();
-    // const lambdaArch = hostArch === 'arm64' ? lambda.Architecture.ARM_64 : lambda.Architecture.X86_64;
-    // const kbSyncFn = new lambda.Function(this, 'KbSyncService', {
-    //   functionName: 'kcmo-kb-sync-service',
-    //   runtime: lambda.Runtime.PYTHON_3_12,
-    //   architecture: lambdaArch,
-    //   handler: 'index.lambda_handler',
-    //   code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'kb-sync-service')),
-    //   timeout: cdk.Duration.minutes(5),
-    //   memorySize: 256,
-    //   logGroup: new logs.LogGroup(this, 'KbSyncLogs', {
-    //     logGroupName: '/kcmo-chatbot/kb-sync',
-    //     retention: logs.RetentionDays.THREE_MONTHS,
-    //     removalPolicy: RemovalPolicy.DESTROY,
-    //   }),
-    //   environment: {
-    //     KNOWLEDGE_BASE_ID: knowledgeBaseId,
-    //     DATA_SOURCE_ID: dataSourceId,
-    //   },
-    // });
-    // kbSyncFn.addToRolePolicy(new iam.PolicyStatement({
-    //   actions: ['bedrock:StartIngestionJob'],
-    //   resources: [`arn:aws:bedrock:${this.region}:${this.account}:knowledge-base/*`],
-    // }));
-    // new events.Rule(this, 'KbSyncSchedule', {
-    //   ruleName: 'kcmo-kb-sync-schedule',
-    //   description: 'Triggers KB sync Lambda after weekly crawl to ingest fresh documents',
-    //   schedule: events.Schedule.expression(kbSyncSchedule),
-    //   targets: [new events_targets.LambdaFunction(kbSyncFn)],
-    // });
+    // KB sync Lambda is wired after KnowledgeBaseStack is instantiated.
+    // Call crawlerStack.addKbSync(knowledgeBaseId, dataSourceId) in bin/backend.ts.
 
     // ================================================================
     // Outputs
@@ -333,6 +296,73 @@ export class CrawlerStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'CrawlerVpcId', {
       value: crawler.vpc.vpcId,
       description: 'VPC ID used by the crawler ECS tasks — used by test_crawler.sh for subnet/SG lookup',
+    });
+  }
+
+  /**
+   * Wire the KB sync Lambda and EventBridge rules into this stack.
+   * Called from bin/backend.ts after KnowledgeBaseStack is instantiated,
+   * breaking the circular dependency (CrawlerStack owns the bucket that
+   * KnowledgeBaseStack needs, so CrawlerStack must be created first).
+   *
+   * ADR: Post-constructor method for KB sync wiring
+   * Rationale: CrawlerStack must be instantiated before KnowledgeBaseStack
+   *   (it owns the shared S3 bucket). But the KB sync Lambda needs IDs from
+   *   KnowledgeBaseStack. A post-constructor method breaks the cycle cleanly
+   *   without resorting to Fn.importValue.
+   * Alternative: Fn.importValue (rejected — both stacks are in the same app,
+   *   direct references are type-safe and validated at synth time)
+   */
+  public addKbSync(knowledgeBaseId: string, dataSourceId: string): void {
+    const hostArch = os.arch();
+    const lambdaArch = hostArch === 'arm64' ? lambda.Architecture.ARM_64 : lambda.Architecture.X86_64;
+
+    // Single Lambda handles both sync jobs — EventBridge passes syncPrefix in the event payload
+    const kbSyncFn = new lambda.Function(this, 'KbSyncService', {
+      functionName: 'kcmo-kb-sync-service',
+      runtime: lambda.Runtime.PYTHON_3_12,
+      architecture: lambdaArch,
+      handler: 'index.lambda_handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'kb-sync-service')),
+      timeout: cdk.Duration.minutes(5),
+      memorySize: 256,
+      logGroup: new logs.LogGroup(this, 'KbSyncLogs', {
+        logGroupName: '/kcmo-chatbot/kb-sync',
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+      environment: {
+        KNOWLEDGE_BASE_ID: knowledgeBaseId,
+        DATA_SOURCE_ID:    dataSourceId,
+      },
+    });
+
+    // IAM: StartIngestionJob scoped to the specific KB ARN (least privilege)
+    kbSyncFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:StartIngestionJob'],
+      resources: [
+        `arn:aws:bedrock:${this.region}:${this.account}:knowledge-base/${knowledgeBaseId}`,
+      ],
+    }));
+
+    // Rule 1: Monthly — sync kb-documents/ on the 1st of every month at 05:00 UTC
+    new events.Rule(this, 'KbSyncMonthly', {
+      ruleName: 'kcmo-kb-sync-monthly',
+      description: 'Monthly KB sync — ingests kb-documents/ into Bedrock Knowledge Base',
+      schedule: events.Schedule.expression('cron(0 5 1 * ? *)'),
+      targets: [new events_targets.LambdaFunction(kbSyncFn, {
+        event: events.RuleTargetInput.fromObject({ syncPrefix: 'kb-documents/' }),
+      })],
+    });
+
+    // Rule 2: Daily — sync admin-responses/ every day at 06:00 UTC
+    new events.Rule(this, 'KbSyncDaily', {
+      ruleName: 'kcmo-kb-sync-daily',
+      description: 'Daily KB sync — ingests admin-responses/ into Bedrock Knowledge Base',
+      schedule: events.Schedule.expression('cron(0 6 * * ? *)'),
+      targets: [new events_targets.LambdaFunction(kbSyncFn, {
+        event: events.RuleTargetInput.fromObject({ syncPrefix: 'admin-responses/' }),
+      })],
     });
   }
 }

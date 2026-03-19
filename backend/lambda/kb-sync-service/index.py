@@ -1,7 +1,12 @@
 """
 KB Sync Service Lambda
-Triggered by EventBridge cron. Calls Bedrock StartIngestionJob
-to sync the kb-documents/ data source into the Bedrock Knowledge Base.
+Triggered by two EventBridge rules:
+  - Monthly: syncs kb-documents/      (crawler output)
+  - Daily:   syncs admin-responses/   (staff-approved replies)
+
+EventBridge passes { "syncPrefix": "<prefix>" } as the event payload.
+Both rules share the same data source — Bedrock filters by prefix at
+ingestion time via the S3 data source inclusionPrefixes config.
 """
 import json
 import os
@@ -20,10 +25,14 @@ def lambda_handler(event: dict, context) -> dict:
     if not data_source_id:
         raise ValueError("Environment variable DATA_SOURCE_ID must be set")
 
+    # EventBridge passes syncPrefix in the event input transformer
+    sync_prefix = event.get('syncPrefix', 'kb-documents/')
+
     print(json.dumps({
         'step': 'start_ingestion',
         'knowledge_base_id': knowledge_base_id,
         'data_source_id': data_source_id,
+        'sync_prefix': sync_prefix,
     }))
 
     try:
@@ -39,6 +48,7 @@ def lambda_handler(event: dict, context) -> dict:
             'step': 'ingestion_started',
             'job_id': job_id,
             'status': status,
+            'sync_prefix': sync_prefix,
         }))
 
         return {
@@ -46,6 +56,7 @@ def lambda_handler(event: dict, context) -> dict:
             'body': json.dumps({
                 'jobId': job_id,
                 'status': status,
+                'syncPrefix': sync_prefix,
             }),
         }
 
@@ -56,5 +67,6 @@ def lambda_handler(event: dict, context) -> dict:
             'step': 'ingestion_failed',
             'error_code': error_code,
             'error_message': error_msg,
+            'sync_prefix': sync_prefix,
         }))
         raise
