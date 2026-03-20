@@ -116,8 +116,14 @@ export class KnowledgeBaseStack extends cdk.Stack {
     crawlerBucket.grantRead(kb.role, 'kb-documents/*');
     crawlerBucket.grantRead(kb.role, 'admin-responses/*');
 
+    // Allow KB role to invoke Bedrock Data Automation for PDF parsing
+    kb.role.addToPrincipalPolicy(new iam.PolicyStatement({
+      actions: ['bedrock:InvokeDataAutomationAsync'],
+      resources: [`arn:aws:bedrock:${this.region}:aws:data-automation-project/public-rag-default`],
+    }));
+
     // ================================================================
-    // S3 Data Source — ingests kb-documents/ from the crawler bucket
+    // S3 Data Sources — one per prefix (Bedrock allows max 1 prefix per source)
     // ================================================================
     const s3DataSource = new bedrock_cfn.CfnDataSource(this, 'S3DataSource', {
       name: 'kcmo-kb-s3-source',
@@ -126,7 +132,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         type: 'S3',
         s3Configuration: {
           bucketArn: crawlerBucket.bucketArn,
-          inclusionPrefixes: ['kb-documents/', 'admin-responses/'],
+          inclusionPrefixes: ['kb-documents/'],
         },
       },
       vectorIngestionConfiguration: {
@@ -135,6 +141,24 @@ export class KnowledgeBaseStack extends cdk.Stack {
         },
       },
     });
+
+    const adminResponsesDataSource = new bedrock_cfn.CfnDataSource(this, 'AdminResponsesDataSource', {
+      name: 'kcmo-kb-admin-responses',
+      knowledgeBaseId: kb.knowledgeBaseId,
+      dataSourceConfiguration: {
+        type: 'S3',
+        s3Configuration: {
+          bucketArn: crawlerBucket.bucketArn,
+          inclusionPrefixes: ['admin-responses/'],
+        },
+      },
+      vectorIngestionConfiguration: {
+        parsingConfiguration: {
+          parsingStrategy: 'BEDROCK_DATA_AUTOMATION',
+        },
+      },
+    });
+    adminResponsesDataSource.node.addDependency(kb);
     s3DataSource.node.addDependency(kb);
     this.dataSourceId = s3DataSource.attrDataSourceId;
 
