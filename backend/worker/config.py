@@ -21,6 +21,7 @@ AWS_REGION: str = os.getenv("AWS_DEFAULT_REGION", "us-east-1")
 # Job identity (ECS run_task passes these as env overrides)
 JOB_ID: str = os.getenv("JOB_ID", "")
 SEED_URL: str = os.getenv("SEED_URL", "")
+EXTRA_SEEDS: str = os.getenv("EXTRA_SEEDS", "")  # JSON array of additional seed URLs
 SCOPE_TYPE: str = os.getenv("SCOPE_TYPE", "all")          # path | host | subdomains | all | none
 PDF_SCOPE: str = os.getenv("PDF_SCOPE", "")               # separate PDF scope; empty = same as SCOPE_TYPE
 DOC_SCOPE: str = os.getenv("DOC_SCOPE", "")               # separate doc scope; empty = same as SCOPE_TYPE

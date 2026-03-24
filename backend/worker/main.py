@@ -46,7 +46,7 @@ import yaml
 
 from .config import (
     USE_S3, S3_BUCKET, MAX_CONCURRENT,
-    SEED_URL, JOB_ID, SCOPE_TYPE, PDF_SCOPE, DOC_SCOPE,
+    SEED_URL, JOB_ID, SCOPE_TYPE, PDF_SCOPE, DOC_SCOPE, EXTRA_SEEDS,
     INCLUDE_IMAGES, DOWNLOAD_IMAGES,
     MAX_DEPTH, MAX_PAGES, NO_LIMIT_MAX_PAGES, NO_LIMIT_MAX_DEPTH,
     PHASE_DISCOVERING, PHASE_PDF_DISCOVERY, PHASE_SCRAPING, PHASE_UPLOADING,
@@ -63,6 +63,8 @@ from .lightweight_scraper import LightweightScraper
 from .link_crawler import LinkCrawler
 from .browser_fetcher import BrowserFetcher
 from .storage import StorageBackend
+from .municode_handler import is_municode_url, MunicodeHandler
+from .kcmo_ib_handler import is_kcmo_ib_url, KcmoIbHandler
 
 
 class CrawlOrchestrator:
@@ -82,6 +84,7 @@ class CrawlOrchestrator:
         concurrency: int = 0,
         use_browser: str = "auto",
         max_depth: int = 0,
+        extra_seeds: Optional[List[str]] = None,
     ):
         # Normalize: ensure path ends with / without mangling query params
         _p = urlparse(source_url)
@@ -99,6 +102,7 @@ class CrawlOrchestrator:
         self.download_images = download_images
         self.concurrency = concurrency or MAX_CONCURRENT
         self.use_browser = use_browser
+        self.extra_seeds: List[str] = extra_seeds or []
         self.storage = StorageBackend(output_dir, self.job_id)
         self.started_at = datetime.now(timezone.utc).isoformat()
 
@@ -213,8 +217,8 @@ class CrawlOrchestrator:
         fname = hashlib.md5(url.encode()).hexdigest() + ".md"
         parsed = urlparse(url)
 
-        stored = self.storage.save_text(
-            "all", "markdown", fname, md,
+        stored = self.storage.save_data_text(
+            "markdowns", fname, md,
             content_type="text/markdown",
         )
         self.storage.record_artifact(ArtifactEntry(
@@ -314,8 +318,8 @@ class CrawlOrchestrator:
                 if not filename.lower().endswith(".pdf"):
                     filename = f"{self._pdf_id(url)}.pdf"
 
-                stored = self.storage.save_bytes(
-                    "pdfs", "", filename, data,
+                stored = self.storage.save_data_bytes(
+                    "pdfs", filename, data,
                     content_type="application/pdf",
                 )
 
@@ -395,8 +399,8 @@ class CrawlOrchestrator:
                         ext = r.headers.get("content-type", "").split("/")[-1].split(";")[0]
                         filename = f"{hashlib.md5(url.encode()).hexdigest()}.{ext or 'jpg'}"
 
-                    stored = self.storage.save_bytes(
-                        "images", "", filename, data,
+                    stored = self.storage.save_data_bytes(
+                        "images", filename, data,
                         content_type=r.headers.get("content-type", "image/jpeg"),
                     )
 
@@ -497,8 +501,8 @@ class CrawlOrchestrator:
                 if not any(filename.lower().endswith(ext) for ext in DOC_EXTENSIONS):
                     filename = f"{self._doc_id(url)}.docx"
 
-                stored = self.storage.save_bytes(
-                    "docs", "", filename, data,
+                stored = self.storage.save_data_bytes(
+                    "docs", filename, data,
                     content_type="application/octet-stream",
                 )
 
@@ -583,6 +587,35 @@ class CrawlOrchestrator:
             # Start heartbeat (writes status.json every 60s to detect silent crashes)
             self._start_heartbeat()
 
+            # ---- Municode detection: delegate to specialist handler ----
+            # Municode uses AngularJS + a print-to-PDF flow that the generic
+            # crawler cannot handle. MunicodeHandler intercepts the new tab
+            # opened by the print button and captures it as a PDF via Playwright.
+            if is_municode_url(self.source_url):
+                print(f"\n  [MUNICODE] Detected Municode URL — delegating to MunicodeHandler")
+                handler = MunicodeHandler(
+                    seed_url=self.source_url,
+                    storage=self.storage,
+                    job_id=self.job_id,
+                    started_at=self.started_at,
+                    concurrency=self.concurrency,
+                )
+                return await handler.run()
+
+            # ---- KCMO IB detection: delegate to specialist handler ----
+            # kcmo.gov IB index is JS-rendered (CivicPlus CMS) and serves PDFs
+            # via /home/showpublisheddocument/ URLs with no .pdf extension.
+            if is_kcmo_ib_url(self.source_url):
+                print(f"\n  [KCMO IB] Detected KCMO IB URL — delegating to KcmoIbHandler")
+                ib_handler = KcmoIbHandler(
+                    seed_url=self.source_url,
+                    storage=self.storage,
+                    job_id=self.job_id,
+                    started_at=self.started_at,
+                    concurrency=self.concurrency,
+                )
+                return await ib_handler.run()
+
             # ---- Launch browser early if --use-browser=on ----
             if self.use_browser == "on" and not self._browser_fetcher:
                 print(f"\n  [BROWSER] --use-browser=on — launching browser for all phases")
@@ -622,13 +655,14 @@ class CrawlOrchestrator:
                 bfs_page_cb = self._save_bfs_page if self._browser_fetcher else None
                 link_crawler = LinkCrawler(
                     source_url=self.source_url,
-                    scope_type=self.scope_type if self.scope_type != "none" else "all",
+                    scope_type=self.scope_type,
                     max_pages=self.max_pages,
                     max_depth=self.max_depth,
                     concurrency=self.concurrency,
                     browser_fetcher=self._browser_fetcher,
                     status_callback=self._discovery_progress,
                     page_callback=bfs_page_cb,
+                    extra_seeds=self.extra_seeds,
                 )
                 sm_urls = await link_crawler.crawl()
                 # Collect PDF/doc URLs found during BFS
@@ -646,13 +680,14 @@ class CrawlOrchestrator:
                     await self._browser_fetcher.start()
                     link_crawler2 = LinkCrawler(
                         source_url=self.source_url,
-                        scope_type=self.scope_type if self.scope_type != "none" else "all",
+                        scope_type=self.scope_type,
                         max_pages=self.max_pages,
                         max_depth=self.max_depth,
                         concurrency=self.concurrency,
                         browser_fetcher=self._browser_fetcher,
                         status_callback=self._discovery_progress,
                         page_callback=self._save_bfs_page,
+                        extra_seeds=self.extra_seeds,
                     )
                     sm_urls = await link_crawler2.crawl()
                     bfs_pdfs |= link_crawler2.discovered_pdfs
@@ -671,11 +706,7 @@ class CrawlOrchestrator:
 
             # Cap to max_pages
             scrape_urls = sm_urls_filtered[:self.max_pages]
-            if self.scope_type == "none":
-                print(f"  Markdown: SKIPPED (scope_type=none)")
-                print(f"  Pages available for document discovery: {len(sm_urls)}")
-            else:
-                print(f"  Will scrape {len(scrape_urls)} pages")
+            print(f"  Will scrape {len(scrape_urls)} pages")
 
             # ---- Phase 1.5: DOCUMENT DISCOVERY (PDF + docs) ----
             discovered_pdfs: Set[str] = set()
@@ -1047,6 +1078,8 @@ async def main():
     cli_max_pages_set = "--max-pages" in sys.argv
     max_pages = NO_LIMIT_MAX_PAGES if no_limit else (args.max_pages if cli_max_pages_set else MAX_PAGES)
     max_depth = NO_LIMIT_MAX_DEPTH if no_limit else MAX_DEPTH
+    # Parse EXTRA_SEEDS JSON array from env (set via ECS container override for multi-seed jobs)
+    extra_seeds: List[str] = json.loads(EXTRA_SEEDS) if EXTRA_SEEDS else []
 
     if url:
         await CrawlOrchestrator(
@@ -1062,6 +1095,7 @@ async def main():
             concurrency=args.concurrency,
             use_browser=use_browser,
             max_depth=max_depth,
+            extra_seeds=extra_seeds,
         ).run()
     elif cfg_path and os.path.exists(cfg_path):
         await from_config(cfg_path, args.output, scope_type, pdf_scope, doc_scope, include_images, download_images, use_browser)

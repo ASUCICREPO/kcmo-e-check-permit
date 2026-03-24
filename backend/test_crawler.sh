@@ -9,11 +9,14 @@
 # Usage:
 #   ./test_crawler.sh local  [job-id]
 #   ./test_crawler.sh ecs    [job-id]
-#   ./test_crawler.sh ecs    all        ← triggers all 13 jobs
+#   ./test_crawler.sh ecs    all              ← triggers all 13 production jobs
+#   ./test_crawler.sh ecs    test [job-id]   ← triggers job writing to test-kb-docs/ prefix
 #
 # Examples:
 #   ./test_crawler.sh local kcmo-information-bulletins
 #   ./test_crawler.sh ecs   municode-ch88-zoning-dev-code
+#   ./test_crawler.sh ecs   test kcmo-trash-recycling    ← writes to test-kb-docs/
+#   ./test_crawler.sh ecs   test kcmo-short-term-rentals ← writes to test-kb-docs/
 #   ./test_crawler.sh ecs   all
 #
 # If job-id is omitted, defaults to: kcmo-information-bulletins
@@ -27,47 +30,47 @@ RED='\033[0;31m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-ALL_JOBS="kcmo-information-bulletins municode-ch88-zoning-dev-code municode-ch18-building-rehab municode-ch8-air-quality municode-ch26-fire-prevention municode-ch39-arterial-impact-fees municode-ch63-erosion-sediment municode-ch64-streets-sidewalks municode-ch74-urban-ag-zone municode-ch27-fences-walls municode-ch28-floodplain kcmo-short-term-rentals kcmo-trash-recycling"
+JOBS_CONFIG="$(dirname "$0")/crawler-jobs.json"
+
+# Verify jq is available — required to parse crawler-jobs.json
+if ! command -v jq &>/dev/null; then
+  echo -e "${RED}Error: 'jq' is required but not installed.${NC}"
+  echo "Install it with: brew install jq"
+  exit 1
+fi
+
+# Verify config file exists
+if [[ ! -f "$JOBS_CONFIG" ]]; then
+  echo -e "${RED}Error: crawler-jobs.json not found at $JOBS_CONFIG${NC}"
+  exit 1
+fi
+
+# Build ALL_JOBS list dynamically from the JSON config
+ALL_JOBS=$(jq -r '.[].jobId' "$JOBS_CONFIG" | tr '\n' ' ')
 
 # ============================================================
-# Job lookup — returns url, browser, scope for a given job-id
+# Job lookup — reads all fields from crawler-jobs.json
 # ============================================================
-get_job_url() {
-  case "$1" in
-    kcmo-information-bulletins)     echo "https://www.kcmo.gov/city-hall/departments/city-planning-development/information-bulletin-ib-index" ;;
-    municode-ch88-zoning-dev-code)  echo "https://library.municode.com/mo/kansas_city/codes/zoning_and_development_code" ;;
-    municode-ch18-building-rehab)   echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH18BURECO" ;;
-    municode-ch8-air-quality)       echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH8AIQU" ;;
-    municode-ch26-fire-prevention)  echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH26FIPRPR" ;;
-    municode-ch39-arterial-impact-fees) echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH39ARSTIMFE" ;;
-    municode-ch63-erosion-sediment) echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH63ERSECO" ;;
-    municode-ch64-streets-sidewalks) echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH64STSIPUPL" ;;
-    municode-ch74-urban-ag-zone)    echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH74KAREOR_ARTVIURAGZO" ;;
-    municode-ch27-fences-walls)     echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH27FEWA" ;;
-    municode-ch28-floodplain)       echo "https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH28FLMA" ;;
-    kcmo-short-term-rentals)        echo "https://www.kcmo.gov/programs-initiatives/str" ;;
-    kcmo-trash-recycling)           echo "https://www.kcmo.gov/city-hall/departments/trash" ;;
-    *) echo "" ;;
-  esac
+get_job_field() {
+  local job_id="$1"
+  local field="$2"
+  jq -r --arg id "$job_id" --arg field "$field" \
+    '.[] | select(.jobId == $id) | .[$field] // empty' "$JOBS_CONFIG"
 }
 
-get_job_browser() {
-  case "$1" in
-    kcmo-information-bulletins|kcmo-short-term-rentals|kcmo-trash-recycling) echo "auto" ;;
-    *) echo "on" ;;
-  esac
-}
-
-get_job_scope() {
-  case "$1" in
-    kcmo-information-bulletins|kcmo-trash-recycling) echo "path" ;;
-    kcmo-short-term-rentals) echo "host" ;;
-    *) echo "host" ;;
-  esac
-}
-
-get_job_max_pages() {
-  echo "500"
+get_job_url()       { get_job_field "$1" "url"; }
+get_job_browser()   { get_job_field "$1" "useBrowser"; }
+get_job_scope()     { get_job_field "$1" "scopeType"; }
+get_job_max_pages() { get_job_field "$1" "maxPages"; }
+get_job_max_depth() { get_job_field "$1" "maxDepth"; }
+get_job_pdf_scope() { get_job_field "$1" "pdfScope"; }
+get_job_doc_scope() { get_job_field "$1" "docScope"; }
+# Returns extraSeeds as a compact JSON array string, e.g. '["url1","url2"]'
+# Returns '[]' if the field is absent (jq outputs 'null' for missing fields → default to [])
+get_job_extra_seeds() {
+  local result
+  result=$(jq -c --arg id "$1" '.[] | select(.jobId == $id) | .extraSeeds // []' "$JOBS_CONFIG")
+  echo "${result:-[]}"
 }
 
 # ============================================================
@@ -75,11 +78,18 @@ get_job_max_pages() {
 # ============================================================
 MODE="${1:-local}"
 JOB_ID="${2:-kcmo-information-bulletins}"
+TEST_MODE=false
 
 if [[ "$MODE" != "local" && "$MODE" != "ecs" ]]; then
   echo -e "${RED}Error: mode must be 'local' or 'ecs'${NC}"
-  echo "Usage: ./test_crawler.sh [local|ecs] [job-id|all]"
+  echo "Usage: ./test_crawler.sh [local|ecs] [job-id|all|test <job-id>]"
   exit 1
+fi
+
+# Handle: ./test_crawler.sh ecs test [job-id]
+if [[ "$MODE" == "ecs" && "$JOB_ID" == "test" ]]; then
+  TEST_MODE=true
+  JOB_ID="${3:-kcmo-information-bulletins}"
 fi
 
 # ============================================================
@@ -134,16 +144,19 @@ if [[ "$MODE" == "ecs" ]]; then
   echo ""
 
   # Helper to trigger one ECS task
+  # $1 = job_id, $2 = s3_prefix override (optional, defaults to kb-documents)
   trigger_ecs_job() {
     local job_id="$1"
-    local url
+    local s3_prefix="${2:-kb-documents}"
+    local url browser scope max_pages max_depth pdf_scope doc_scope extra_seeds
     url=$(get_job_url "$job_id")
-    local browser
     browser=$(get_job_browser "$job_id")
-    local scope
     scope=$(get_job_scope "$job_id")
-    local max_pages
     max_pages=$(get_job_max_pages "$job_id")
+    max_depth=$(get_job_max_depth "$job_id")
+    pdf_scope=$(get_job_pdf_scope "$job_id")
+    doc_scope=$(get_job_doc_scope "$job_id")
+    extra_seeds=$(get_job_extra_seeds "$job_id")
 
     if [[ -z "$url" ]]; then
       echo -e "${RED}Unknown job-id: $job_id${NC}"
@@ -157,6 +170,11 @@ if [[ "$MODE" == "ecs" ]]; then
     echo -e "  USE_BROWSER: ${browser}"
     echo -e "  SCOPE_TYPE:  ${scope}"
     echo -e "  MAX_PAGES:   ${max_pages}"
+    echo -e "  MAX_DEPTH:   ${max_depth}"
+    echo -e "  PDF_SCOPE:   ${pdf_scope}"
+    echo -e "  DOC_SCOPE:   ${doc_scope}"
+    echo -e "  EXTRA_SEEDS: ${extra_seeds}"
+    echo -e "  S3_PREFIX:   ${s3_prefix}"
 
     TASK_ARN=$(aws ecs run-task \
       --cluster "$CLUSTER_ARN" \
@@ -172,9 +190,11 @@ if [[ "$MODE" == "ecs" ]]; then
             {\"name\": \"USE_BROWSER\", \"value\": \"$browser\"},
             {\"name\": \"SCOPE_TYPE\",  \"value\": \"$scope\"},
             {\"name\": \"MAX_PAGES\",   \"value\": \"$max_pages\"},
-            {\"name\": \"PDF_SCOPE\",   \"value\": \"all\"},
-            {\"name\": \"DOC_SCOPE\",   \"value\": \"all\"},
-            {\"name\": \"S3_PREFIX\",   \"value\": \"kb-documents\"},
+            {\"name\": \"MAX_DEPTH\",   \"value\": \"$max_depth\"},
+            {\"name\": \"PDF_SCOPE\",   \"value\": \"$pdf_scope\"},
+            {\"name\": \"DOC_SCOPE\",   \"value\": \"$doc_scope\"},
+            {\"name\": \"EXTRA_SEEDS\", \"value\": $(echo "$extra_seeds" | jq -Rs .)},
+            {\"name\": \"S3_PREFIX\",   \"value\": \"$s3_prefix\"},
             {\"name\": \"USE_S3\",      \"value\": \"true\"}
           ]
         }]
@@ -187,13 +207,25 @@ if [[ "$MODE" == "ecs" ]]; then
     echo ""
   }
 
-  if [[ "$JOB_ID" == "all" ]]; then
-    echo -e "${YELLOW}Triggering all crawler jobs...${NC}"
+  if [[ "$TEST_MODE" == "true" && "$JOB_ID" == "all" ]]; then
+    echo -e "${YELLOW}Triggering ALL jobs in test mode (writes to test-kb-docs/)...${NC}"
+    echo ""
+    for job in $ALL_JOBS; do
+      trigger_ecs_job "$job" "test-kb-docs"
+    done
+    echo -e "${GREEN}All test ECS tasks submitted.${NC}"
+  elif [[ "$JOB_ID" == "all" ]]; then
+    echo -e "${YELLOW}Triggering all crawler jobs (writes to kb-documents/)...${NC}"
     echo ""
     for job in $ALL_JOBS; do
       trigger_ecs_job "$job"
     done
     echo -e "${GREEN}All ECS tasks submitted.${NC}"
+  elif [[ "$TEST_MODE" == "true" ]]; then
+    echo -e "${YELLOW}Triggering test job: ${JOB_ID} (writes to test-kb-docs/)...${NC}"
+    echo ""
+    trigger_ecs_job "$JOB_ID" "test-kb-docs"
+    echo -e "${GREEN}Test ECS task submitted.${NC}"
   else
     trigger_ecs_job "$JOB_ID"
   fi

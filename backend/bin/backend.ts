@@ -71,14 +71,15 @@ const emailConfig = {
 //   1. CrawlerStack        — owns the shared S3 bucket
 //   2. EmailIngestionStack — needs crawlerBucket
 //   3. KnowledgeBaseStack  — needs emailBucket, queues, crawlerBucket
+//                            also owns the KB sync Lambda + EventBridge rules
 //
-// ADR: CrawlerStack receives KB IDs via addKbSync() after KBStack is ready
-// Rationale: CrawlerStack must be instantiated first (owns the bucket that
-//   EmailStack and KBStack both need), but the KB sync Lambda needs IDs
-//   from KBStack. Passing them as constructor props would create a circular
-//   dependency. A post-instantiation method breaks the cycle cleanly.
-// Alternative: Fn.importValue (rejected — both stacks are in the same app,
-//   direct prop passing is safer and type-checked)
+// ADR: KB sync Lambda lives in KnowledgeBaseStack
+// Rationale: KBStack already has kb.knowledgeBaseId and dataSourceId in scope.
+//   Putting the sync Lambda in CrawlerStack required Fn.importValue of KB exports,
+//   which CDK still traces as a cross-stack reference and flags as cyclic
+//   (CrawlerStack → KBStack via importValue, KBStack → CrawlerStack via addDependency).
+//   Moving it to KBStack eliminates the cross-stack reference entirely.
+// Alternative: separate KbSyncStack (rejected — adds a third stack for one Lambda)
 // ================================================================
 
 // ================================================================
@@ -144,12 +145,4 @@ const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
 });
 kbStack.addDependency(crawlerStack);
 kbStack.addDependency(emailStack);
-
-// ================================================================
-// Wire KB sync Lambda into CrawlerStack now that KBStack IDs are known.
-// CrawlerStack.addKbSync() creates the Lambda + two EventBridge rules:
-//   - Monthly cron: syncs kb-documents/
-//   - Daily cron:   syncs admin-responses/
-// ================================================================
-crawlerStack.addKbSync(kbStack.knowledgeBaseId, kbStack.dataSourceId);
 

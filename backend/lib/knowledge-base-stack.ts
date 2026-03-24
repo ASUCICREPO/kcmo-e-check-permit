@@ -10,6 +10,8 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambda_event_sources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as events_targets from 'aws-cdk-lib/aws-events-targets';
 import * as bedrock_cfn from 'aws-cdk-lib/aws-bedrock';
 import { bedrock, s3vectors } from '@cdklabs/generative-ai-cdk-constructs';
 
@@ -126,7 +128,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         type: 'S3',
         s3Configuration: {
           bucketArn: crawlerBucket.bucketArn,
-          inclusionPrefixes: ['kb-documents/', 'admin-responses/'],
+          inclusionPrefixes: ['kb-documents/kb-data-source/', 'admin-responses/'],
         },
       },
       vectorIngestionConfiguration: {
@@ -247,6 +249,60 @@ export class KnowledgeBaseStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ResponseGeneratorFunctionArn', {
       value: responseGeneratorFn.functionArn,
       description: 'Response Generator Lambda ARN',
+    });
+
+    // ================================================================
+    // KB Sync Lambda + EventBridge rules
+    // Triggers Bedrock StartIngestionJob on a schedule so the KB stays
+    // fresh after each crawler run and after admin-responses/ updates.
+    // ================================================================
+    const lambdaArchKbSync = os.arch() === 'arm64'
+      ? lambda.Architecture.ARM_64
+      : lambda.Architecture.X86_64;
+
+    const kbSyncFn = new lambda.Function(this, 'KbSyncService', {
+      functionName: 'kcmo-kb-sync-service',
+      runtime: lambda.Runtime.PYTHON_3_12,
+      architecture: lambdaArchKbSync,
+      handler: 'index.lambda_handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'kb-sync-service')),
+      timeout: cdk.Duration.minutes(5),
+      memorySize: 256,
+      logGroup: new logs.LogGroup(this, 'KbSyncLogs', {
+        logGroupName: '/kcmo-chatbot/kb-sync',
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+      environment: {
+        KNOWLEDGE_BASE_ID: kb.knowledgeBaseId,
+        DATA_SOURCE_ID:    s3DataSource.attrDataSourceId,
+      },
+    });
+
+    // IAM: StartIngestionJob scoped to this specific KB (least privilege)
+    kbSyncFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:StartIngestionJob'],
+      resources: [kb.knowledgeBaseArn],
+    }));
+
+    // Rule 1: Weekly — sync kb-documents/ every Sunday at 05:00 UTC (~2h after crawler finishes)
+    new events.Rule(this, 'KbSyncWeekly', {
+      ruleName: 'kcmo-kb-sync-weekly',
+      description: 'Weekly KB sync — ingests kb-documents/ into Bedrock Knowledge Base after Sunday crawler run',
+      schedule: events.Schedule.expression('cron(0 5 ? * SUN *)'),
+      targets: [new events_targets.LambdaFunction(kbSyncFn, {
+        event: events.RuleTargetInput.fromObject({ syncPrefix: 'kb-documents/' }),
+      })],
+    });
+
+    // Rule 2: Daily — sync admin-responses/ every day at 06:00 UTC
+    new events.Rule(this, 'KbSyncDaily', {
+      ruleName: 'kcmo-kb-sync-daily',
+      description: 'Daily KB sync — ingests admin-responses/ into Bedrock Knowledge Base',
+      schedule: events.Schedule.expression('cron(0 6 * * ? *)'),
+      targets: [new events_targets.LambdaFunction(kbSyncFn, {
+        event: events.RuleTargetInput.fromObject({ syncPrefix: 'admin-responses/' }),
+      })],
     });
   }
 }
