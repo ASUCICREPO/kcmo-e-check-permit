@@ -10,7 +10,7 @@ lightweight_scraper.py — no headless browser.
 
 import asyncio
 import re
-from typing import List, Set
+from typing import List, Optional, Set
 from urllib.parse import urlparse, urlunparse, urljoin
 
 import aiohttp
@@ -39,6 +39,7 @@ class LinkCrawler:
         browser_fetcher=None,
         status_callback=None,
         page_callback=None,
+        extra_seeds: Optional[List[str]] = None,
     ):
         # Normalize: ensure path ends with / without mangling query params
         _p = urlparse(source_url)
@@ -51,6 +52,8 @@ class LinkCrawler:
         self.status_callback = status_callback
         # Called with (url, html) for each rendered page — saves markdown to S3 during BFS
         self.page_callback = page_callback
+        # Additional seed URLs — all added to the initial BFS queue at depth 0
+        self.extra_seeds: List[str] = extra_seeds or []
 
         # Collect PDF/doc URLs discovered during BFS (not followed, but saved for download)
         self.discovered_pdfs: Set[str] = set()
@@ -174,9 +177,11 @@ class LinkCrawler:
         """BFS crawl starting from source_url. Returns list of discovered page URLs."""
         discovered: List[str] = []
         visited: Set[str] = set()
-        queue: List[str] = [self.source_url]
+        # Initialize queue with seed + any extra seeds (all treated as depth-0 starting points)
+        queue: List[str] = [self.source_url] + self.extra_seeds
 
-        print(f"  [LINK CRAWLER] Starting BFS from {self.source_url}")
+        extra_info = f" + {len(self.extra_seeds)} extra seeds" if self.extra_seeds else ""
+        print(f"  [LINK CRAWLER] Starting BFS from {self.source_url}{extra_info}")
         print(f"  [LINK CRAWLER] Scope: {self.scope_type}, Max pages: {self.max_pages}, Max depth: {self.max_depth}")
 
         sem = asyncio.Semaphore(self.concurrency)

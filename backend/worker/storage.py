@@ -41,12 +41,28 @@ class StorageBackend:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def _local_data_dir(self, *parts: str) -> Path:
+        """Local path for KB-valuable content: output/kb-data-source/{jobId}/{parts}"""
+        d = self.output_dir / "kb-data-source" / self.job_id
+        for p in parts:
+            if p:
+                d = d / p
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
     def _s3_key(self, *parts: str) -> str:
+        """S3 key for job metadata: {S3_PREFIX}/{jobId}/{parts}"""
         prefix = os.getenv("S3_PREFIX", "jobs")
         return "/".join([prefix, self.job_id] + [p for p in parts if p])
 
+    def _s3_data_key(self, *parts: str) -> str:
+        """S3 key for KB-valuable content: {S3_PREFIX}/kb-data-source/{jobId}/{parts}"""
+        prefix = os.getenv("S3_PREFIX", "jobs")
+        return "/".join([prefix, "kb-data-source", self.job_id] + [p for p in parts if p])
+
     def save_text(self, scope: str, kind: str, filename: str, text: str,
                   content_type: str = "text/plain") -> str:
+        """Save job metadata/operational files (status, manifest, metadata JSONs)."""
         if USE_S3:
             key = self._s3_key(scope, kind, filename)
             _s3.put_object(Bucket=S3_BUCKET, Key=key,
@@ -58,12 +74,37 @@ class StorageBackend:
 
     def save_bytes(self, scope: str, kind: str, filename: str, data: bytes,
                    content_type: str = "application/octet-stream") -> str:
+        """Save job metadata/operational files."""
         if USE_S3:
             key = self._s3_key(scope, kind, filename)
             _s3.put_object(Bucket=S3_BUCKET, Key=key,
                            Body=data, ContentType=content_type)
             return f"s3://{S3_BUCKET}/{key}"
         path = self._local_dir(scope, kind) / filename
+        path.write_bytes(data)
+        return str(path)
+
+    def save_data_text(self, kind: str, filename: str, text: str,
+                       content_type: str = "text/plain") -> str:
+        """Save KB-valuable content (markdowns) under kb-data-source/{jobId}/{kind}/."""
+        if USE_S3:
+            key = self._s3_data_key(kind, filename)
+            _s3.put_object(Bucket=S3_BUCKET, Key=key,
+                           Body=text.encode("utf-8"), ContentType=content_type)
+            return f"s3://{S3_BUCKET}/{key}"
+        path = self._local_data_dir(kind) / filename
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def save_data_bytes(self, kind: str, filename: str, data: bytes,
+                        content_type: str = "application/octet-stream") -> str:
+        """Save KB-valuable content (pdfs, docs, images) under kb-data-source/{jobId}/{kind}/."""
+        if USE_S3:
+            key = self._s3_data_key(kind, filename)
+            _s3.put_object(Bucket=S3_BUCKET, Key=key,
+                           Body=data, ContentType=content_type)
+            return f"s3://{S3_BUCKET}/{key}"
+        path = self._local_data_dir(kind) / filename
         path.write_bytes(data)
         return str(path)
 

@@ -39,7 +39,9 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Install Chromium system dependencies as root (requires apt-get)
-RUN playwright install-deps chromium
+# NOTE: All system deps are already installed explicitly above via apt-get.
+# playwright install-deps is intentionally omitted to avoid redundant apt-get
+# calls during Docker build which can fail due to network/package resolution.
 
 # Copy worker source
 COPY backend/worker ./worker

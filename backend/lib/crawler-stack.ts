@@ -1,16 +1,18 @@
-import * as path from 'path';
-import * as os from 'os';
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as logs from 'aws-cdk-lib/aws-logs';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as events_targets from 'aws-cdk-lib/aws-events-targets';
 import * as s3 from 'aws-cdk-lib/aws-s3';
-import { RemovalPolicy } from 'aws-cdk-lib';
 import { WebCrawlerConstruct } from '../web_crawler_construct';
+
+// ADR: Single source of truth for crawler job config | Rationale: crawler-jobs.json
+//      is shared by both crawler-stack.ts (CDK deploy) and test_crawler.sh (manual ECS trigger).
+//      Changing a job's config in one place automatically applies to both.
+//      Alternative: duplicate config in both files (rejected — drift risk)
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const crawlerJobsConfig: CrawlerJob[] = require('../crawler-jobs.json');
 
 // ----------------------------------------------------------------
 // Per-URL crawler job configuration
@@ -26,6 +28,14 @@ interface CrawlerJob {
   scopeType: 'path' | 'host' | 'subdomains' | 'all';
   /** MAX_PAGES env: per-job page cap — overrides the global crawlerMaxPages context value */
   maxPages: number;
+  /** MAX_DEPTH env: per-job BFS depth limit — how many link hops from the seed URL */
+  maxDepth?: number;
+  /** PDF_SCOPE env: scope for PDF discovery — "all" | "host" | "path" | "none" */
+  pdfScope: 'all' | 'host' | 'path' | 'none';
+  /** DOC_SCOPE env: scope for office doc discovery — "all" | "host" | "path" | "none" */
+  docScope: 'all' | 'host' | 'path' | 'none';
+  /** EXTRA_SEEDS env: optional additional seed URLs to crawl in the same container (JSON array) */
+  extraSeeds?: string[];
 }
 
 export interface CrawlerStackProps extends cdk.StackProps {}
@@ -59,99 +69,8 @@ export class CrawlerStack extends cdk.Stack {
     //      Alternative: global "host" for all (rejected — kcmo.gov jobs would
     //      wander across unrelated city departments)
     // ---------------------------------------------------------------
-    const crawlerJobs: CrawlerJob[] = [
-      {
-        jobId: 'kcmo-information-bulletins',
-        url: 'https://www.kcmo.gov/city-hall/departments/city-planning-development/information-bulletin-ib-index',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch88-zoning-dev-code',
-        url: 'https://library.municode.com/mo/kansas_city/codes/zoning_and_development_code',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch18-building-rehab',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH18BURECO',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch8-air-quality',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH8AIQU',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch26-fire-prevention',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH26FIPRPR',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch39-arterial-impact-fees',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH39ARSTIMFE',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch63-erosion-sediment',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH63ERSECO',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch64-streets-sidewalks',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH64STSIPUPL',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch74-urban-ag-zone',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=COORKAMIVOII_CH74KAREOR_ARTVIURAGZO',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch27-fences-walls',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH27FEWA',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'municode-ch28-floodplain',
-        url: 'https://library.municode.com/mo/kansas_city/codes/code_of_ordinances?nodeId=PTIICOOR_CH28FLMA',
-        useBrowser: 'on',
-        scopeType: 'path',
-        maxPages: 500,
-      },
-      {
-        jobId: 'kcmo-short-term-rentals',
-        url: 'https://www.kcmo.gov/programs-initiatives/str',
-        useBrowser: 'auto',
-        scopeType: 'host',
-        maxPages: 500,
-      },
-      {
-        jobId: 'kcmo-trash-recycling',
-        url: 'https://www.kcmo.gov/city-hall/departments/trash',
-        useBrowser: 'auto',
-        scopeType: 'host',
-        maxPages: 500,
-      },
-    ];
+    // ADR: Job config loaded from crawler-jobs.json | See import at top of file.
+    const crawlerJobs: CrawlerJob[] = crawlerJobsConfig;
 
     // ================================================================
     // WebCrawlerConstruct — provisions VPC, ECS cluster, Fargate task,
@@ -180,6 +99,10 @@ export class CrawlerStack extends cdk.Stack {
     // ADR: Scope to kb-documents/ | Rationale: least privilege — crawler
     //      has no reason to touch any other prefix.
     crawler.bucket.grantPut(crawler.taskRole, 'kb-documents/*');
+
+    // Grant write access to the test prefix used by test runs via test_crawler.sh ecs test.
+    // This is a temporary grant for iterative testing — remove once testing is complete.
+    crawler.bucket.grantPut(crawler.taskRole, 'test-kb-docs/*');
 
     // ================================================================
     // EventBridge — 3 rules on the same schedule (max 5 targets per rule).
@@ -239,8 +162,10 @@ export class CrawlerStack extends cdk.Stack {
             { name: 'USE_BROWSER', value: job.useBrowser },
             { name: 'SCOPE_TYPE',  value: job.scopeType },
             { name: 'MAX_PAGES',   value: String(job.maxPages) },
-            { name: 'PDF_SCOPE',   value: 'all' },
-            { name: 'DOC_SCOPE',   value: 'all' },
+            { name: 'MAX_DEPTH',   value: String(job.maxDepth ?? 3) },
+            { name: 'PDF_SCOPE',   value: job.pdfScope },
+            { name: 'DOC_SCOPE',   value: job.docScope },
+            { name: 'EXTRA_SEEDS', value: JSON.stringify(job.extraSeeds ?? []) },
             { name: 'S3_PREFIX',   value: 'kb-documents' },
             { name: 'USE_S3',      value: 'true' },
           ],
@@ -254,9 +179,6 @@ export class CrawlerStack extends cdk.Stack {
       const ruleIndex = Math.floor(i / CHUNK);
       scheduleRules[ruleIndex].addTarget(makeTarget(crawlerJobs[i]));
     }
-
-    // KB sync Lambda is wired after KnowledgeBaseStack is instantiated.
-    // Call crawlerStack.addKbSync(knowledgeBaseId, dataSourceId) in bin/backend.ts.
 
     // ================================================================
     // Outputs
@@ -296,73 +218,6 @@ export class CrawlerStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'CrawlerVpcId', {
       value: crawler.vpc.vpcId,
       description: 'VPC ID used by the crawler ECS tasks — used by test_crawler.sh for subnet/SG lookup',
-    });
-  }
-
-  /**
-   * Wire the KB sync Lambda and EventBridge rules into this stack.
-   * Called from bin/backend.ts after KnowledgeBaseStack is instantiated,
-   * breaking the circular dependency (CrawlerStack owns the bucket that
-   * KnowledgeBaseStack needs, so CrawlerStack must be created first).
-   *
-   * ADR: Post-constructor method for KB sync wiring
-   * Rationale: CrawlerStack must be instantiated before KnowledgeBaseStack
-   *   (it owns the shared S3 bucket). But the KB sync Lambda needs IDs from
-   *   KnowledgeBaseStack. A post-constructor method breaks the cycle cleanly
-   *   without resorting to Fn.importValue.
-   * Alternative: Fn.importValue (rejected — both stacks are in the same app,
-   *   direct references are type-safe and validated at synth time)
-   */
-  public addKbSync(knowledgeBaseId: string, dataSourceId: string): void {
-    const hostArch = os.arch();
-    const lambdaArch = hostArch === 'arm64' ? lambda.Architecture.ARM_64 : lambda.Architecture.X86_64;
-
-    // Single Lambda handles both sync jobs — EventBridge passes syncPrefix in the event payload
-    const kbSyncFn = new lambda.Function(this, 'KbSyncService', {
-      functionName: 'kcmo-kb-sync-service',
-      runtime: lambda.Runtime.PYTHON_3_12,
-      architecture: lambdaArch,
-      handler: 'index.lambda_handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'kb-sync-service')),
-      timeout: cdk.Duration.minutes(5),
-      memorySize: 256,
-      logGroup: new logs.LogGroup(this, 'KbSyncLogs', {
-        logGroupName: '/kcmo-chatbot/kb-sync',
-        retention: logs.RetentionDays.THREE_MONTHS,
-        removalPolicy: RemovalPolicy.DESTROY,
-      }),
-      environment: {
-        KNOWLEDGE_BASE_ID: knowledgeBaseId,
-        DATA_SOURCE_ID:    dataSourceId,
-      },
-    });
-
-    // IAM: StartIngestionJob scoped to the specific KB ARN (least privilege)
-    kbSyncFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['bedrock:StartIngestionJob'],
-      resources: [
-        `arn:aws:bedrock:${this.region}:${this.account}:knowledge-base/${knowledgeBaseId}`,
-      ],
-    }));
-
-    // Rule 1: Monthly — sync kb-documents/ on the 1st of every month at 05:00 UTC
-    new events.Rule(this, 'KbSyncMonthly', {
-      ruleName: 'kcmo-kb-sync-monthly',
-      description: 'Monthly KB sync — ingests kb-documents/ into Bedrock Knowledge Base',
-      schedule: events.Schedule.expression('cron(0 5 1 * ? *)'),
-      targets: [new events_targets.LambdaFunction(kbSyncFn, {
-        event: events.RuleTargetInput.fromObject({ syncPrefix: 'kb-documents/' }),
-      })],
-    });
-
-    // Rule 2: Daily — sync admin-responses/ every day at 06:00 UTC
-    new events.Rule(this, 'KbSyncDaily', {
-      ruleName: 'kcmo-kb-sync-daily',
-      description: 'Daily KB sync — ingests admin-responses/ into Bedrock Knowledge Base',
-      schedule: events.Schedule.expression('cron(0 6 * * ? *)'),
-      targets: [new events_targets.LambdaFunction(kbSyncFn, {
-        event: events.RuleTargetInput.fromObject({ syncPrefix: 'admin-responses/' }),
-      })],
     });
   }
 }
