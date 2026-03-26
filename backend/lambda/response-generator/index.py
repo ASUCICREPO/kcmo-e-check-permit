@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 Response Generator Lambda
 
@@ -8,11 +9,12 @@ Flow:
   1. Parse the S3 notification to get bucket + key of the raw email.
   2. Fetch the RFC 2822 email from S3.
   3. Extract sender, subject, and plain-text body.
-  4. Call Bedrock Knowledge Base RetrieveAndGenerate to draft a response.
+  4. Invoke the Strands Agent to draft a response using KB + S3 tools.
   5. Publish the draft to the Outbound SQS queue for staff review.
 """
 import datetime
 import email as email_lib
+import email.utils as email_utils
 import json
 import logging
 import os
@@ -20,46 +22,42 @@ import os
 import boto3
 from botocore.exceptions import ClientError
 
+from agent import _invoke_agent
+
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 s3 = boto3.client('s3')
 sqs = boto3.client('sqs')
-bedrock_agent_runtime = boto3.client('bedrock-agent-runtime')
 
-KNOWLEDGE_BASE_ID   = os.environ['KNOWLEDGE_BASE_ID']
-BEDROCK_MODEL_ARN   = os.environ['BEDROCK_MODEL_ARN']
+BEDROCK_MODEL_ID    = os.environ['BEDROCK_MODEL_ID']
 OUTBOUND_QUEUE_URL  = os.environ['OUTBOUND_QUEUE_URL']
 EMAIL_BUCKET_NAME   = os.environ['EMAIL_BUCKET_NAME']
 LOGS_BUCKET_NAME    = os.environ['LOGS_BUCKET_NAME']
 
+
 _raw = os.environ.get('ALLOWED_SENDERS', '')
 ALLOWED_SENDERS = {s.strip().lower() for s in _raw.split(',') if s.strip()}
 
-# Prompt injected into the RetrieveAndGenerate call.
-# $search_results$ and $query$ are Bedrock template variables.
-_PROMPT_TEMPLATE = """\
-You are a helpful assistant for the City of Kansas City, Missouri (KCMO) \
-e-check permit department. Using only the knowledge base context provided \
-below, draft a professional, accurate response to the resident's inquiry.
+# Maximum email body characters passed to the agent (prompt injection protection)
+MAX_BODY_CHARS = 4000
 
-Guidelines:
-- Be concise and professional.
-- Reference specific permit requirements, code sections, or procedures \
-where available.
-- If the knowledge base does not contain enough information to fully answer \
-the question, acknowledge what is known and advise the resident to contact \
-the department directly for the remaining details.
-- Do not invent information not present in the context.
-- End every response with: "KCMO e-Check Permit Office"
+# ---------------------------------------------------------------------------
+# Language detection heuristic
+# ---------------------------------------------------------------------------
 
-Knowledge base context:
-$search_results$
+_SPANISH_CHARS = set('áéíóúüñ¿¡')
+_SPANISH_WORDS = {'hola', 'gracias', 'por favor', 'cómo', 'qué', 'cuándo', 'dónde', 'permiso', 'solicitud'}
 
-Resident inquiry:
-$query$
 
-Draft response:"""
+def _detect_language(text: str) -> str:
+    """Lightweight heuristic: returns 'es' if Spanish indicators found, else 'en'."""
+    lower = text.lower()
+    if any(c in lower for c in _SPANISH_CHARS):
+        return 'es'
+    if any(word in lower for word in _SPANISH_WORDS):
+        return 'es'
+    return 'en'
 
 
 # ---------------------------------------------------------------------------
@@ -92,39 +90,6 @@ def _parse_raw_email(raw_bytes: bytes) -> dict:
         'subject': subject,
         'body': body.strip(),
     }
-
-
-def _generate_draft(subject: str, body: str) -> str:
-    """Call Bedrock RetrieveAndGenerate and return the generated text."""
-    prompt_text = f'Subject: {subject}\n\nInquiry:\n{body}'
-
-    response = bedrock_agent_runtime.retrieve_and_generate(
-        input={'text': prompt_text},
-        retrieveAndGenerateConfiguration={
-            'type': 'KNOWLEDGE_BASE',
-            'knowledgeBaseConfiguration': {
-                'knowledgeBaseId': KNOWLEDGE_BASE_ID,
-                'modelArn': BEDROCK_MODEL_ARN,
-                'retrievalConfiguration': {
-                    'vectorSearchConfiguration': {
-                        'numberOfResults': 5,
-                    },
-                },
-                'generationConfiguration': {
-                    'promptTemplate': {
-                        'textPromptTemplate': _PROMPT_TEMPLATE,
-                    },
-                    'inferenceConfig': {
-                        'textInferenceConfig': {
-                            'maxTokens': 1024,
-                            'temperature': 0.3,
-                        },
-                    },
-                },
-            },
-        },
-    )
-    return response['output']['text']
 
 
 def _publish_draft(
@@ -160,11 +125,11 @@ def _write_interaction_log(
     Write a structured interaction log to S3 for auditing and future KB retraining.
     Key pattern: logs/{YYYY}/{MM}/{DD}/{email_id}.json
     """
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc)
     key = f"logs/{now.strftime('%Y/%m/%d')}/{email_id.replace('/', '_')}.json"
 
     record = {
-        'timestamp':      now.isoformat() + 'Z',
+        'timestamp':      now.isoformat(),
         'email_id':       email_id,
         'sender':         sender,
         'subject':        subject,
@@ -176,6 +141,7 @@ def _write_interaction_log(
         Key=key,
         Body=json.dumps(record, ensure_ascii=False),
         ContentType='application/json',
+        ServerSideEncryption='AES256',
     )
 
 
@@ -213,7 +179,6 @@ def _process_s3_record(s3_record: dict) -> None:
 
     # Allowed senders check (skip if list is empty — allow all)
     if ALLOWED_SENDERS:
-        import email.utils as email_utils
         _, addr = email_utils.parseaddr(sender)
         if addr.lower() not in ALLOWED_SENDERS:
             logger.warning(json.dumps({
@@ -222,17 +187,52 @@ def _process_s3_record(s3_record: dict) -> None:
             }))
             return
 
-    # Generate AI draft via Bedrock KB
-    draft = _generate_draft(subject, body)
+    # Truncate body to limit prompt injection attack surface and token usage
+    email_id = key
+    if len(body) > MAX_BODY_CHARS:
+        logger.warning(json.dumps({
+            'event': 'body_truncated',
+            'email_id': email_id,
+            'original_length': len(body),
+            'truncated_to': MAX_BODY_CHARS,
+        }))
+        body = body[:MAX_BODY_CHARS]
 
-    # Use the S3 object key as a stable, unique email identifier
-    _publish_draft(key, sender, subject, body, draft)
-    _write_interaction_log(key, sender, subject, body, draft)
+    # Generate AI draft via Strands Agent
+    detected_language = _detect_language(body)
+    logger.info(json.dumps({
+        'event': 'AGENT_INVOKED',
+        'email_id': email_id,
+        'detected_language': detected_language,
+        'body_length': len(body),
+        'model_id': BEDROCK_MODEL_ID,
+    }))
+
+    try:
+        draft = _invoke_agent(email_id=email_id, subject=subject, body=body)
+    except Exception as exc:
+        logger.error(json.dumps({
+            'event': 'AGENT_ERROR',
+            'email_id': email_id,
+            'error_type': type(exc).__name__,
+            'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }))
+        raise
+
+    logger.info(json.dumps({
+        'event': 'AGENT_COMPLETED',
+        'email_id': email_id,
+        'draft_length': len(draft),
+        'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }))
+
+    _publish_draft(email_id, sender, subject, body, draft)
+    _write_interaction_log(email_id, sender, subject, body, draft)
 
     logger.info(json.dumps({
         'event': 'draft_published',
-        'email_id': key,
-        'subject': subject,
+
+        'email_id': email_id,
         'draft_length': len(draft),
     }))
 
