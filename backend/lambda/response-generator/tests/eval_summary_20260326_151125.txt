@@ -1,0 +1,61 @@
+KCMO Agent Evaluation Summary
+Timestamp : 20260326_151125
+Evaluator : us.anthropic.claude-3-5-haiku-20241022-v1:0
+Total     : 47 inquiries (46 evaluated)
+
+Metric                Score / 10
+──────────────────────────────
+Correctness            8.35 / 10
+Completeness           9.09 / 10
+Faithfulness           9.41 / 10
+Overall                8.95 / 10
+
+#    Name                                           Corr  Comp  Faith
+──────────────────────────────────────────────────────────────────────
+1    C1.1 Home addition side yard setback              6     7      9
+2    C1.2 Bank remodel permits required               10    10     10
+3    C1.3 Basement units fire sprinkler requireme     10    10      9
+4    C1.4 Commercial remodel permit queries            9    10     10
+5    C2.1 Commercial permit review timeframe           9    10     10
+6    C2.2 Food truck on commercial lot                 6     5      8
+7    C2.3 Plumbing permit for adding sink              9    10     10
+8    C2.4 Tenant improvement vs commercial applic      8     9      9
+9    C2.5 Change of occupancy for cannabis dispen     10    10     10
+10   C3.1 Used car dealership split-zoned lot          9    10      8
+11   C3.2 Outdoor storage on B3 zoned lot              8     9     10
+12   C3.3 Industrial site setbacks and overlay di      8     9     10
+13   C3.4 Permitted uses for B3-2 zoned units          7     6      9
+14   C4.1 Monument sign at 3830-3835 Main Street       9    10     10
+15   C4.2 Projecting wall sign DX-15 zone              8     9     10
+16   C4.3 FIFA temporary signage across multiple       7     8      9
+17   C4.4 Signage eligibility at 7557 NW Cookingh      5     7      8
+18   C4.5 Pylon sign height at 5701 Longview Rd        5     7      8
+19   C5.1 Townhome development permit process          9    10      9
+20   C5.2 Design criteria frost depth wind veloci      8     9      9
+21   C5.3 Steel storage building permit requireme      9    10     10
+22   C5.4 Accessory storage structure at nursery      10    10     10
+23   R1.1 Setback requirements for vacant R-6 lot      7     6      9
+24   R1.2 SIP panel construction allowed              10    10     10
+25   R1.3 Firewall inspection between house and g      9    10     10
+26   R1.4 Bath fan venting into attic grandfather     10    10     10
+27   R1.5 Nailing pattern code reference              10    10     10
+28   R2.1 Detached garage requirements                 9    10     10
+29   R2.2 Setbacks and easements for detached str      5     7      8
+30   R2.3 Deck and screened porch survey requirem      9    10      8
+31   R2.4 Detached garage setback requirements         9    10      8
+32   R2.5 Attached vs detached garage requirement      8     9      9
+33   R3.1 New residential build permit process         9    10     10
+34   R3.2 Demolition and rebuild process               9    10     10
+35   R3.3 Addition setback from property line          9    10     10
+36   R3.4 Infill lot stormwater and permit proces      9    10     10
+37   R3.5 Exterior wall sheathing IRC requirement      8     9     10
+38   R4.1 Handrail installation permit requiremen      9    10     10
+39   R4.2 Carport permit requirement                   9    10     10
+40   R4.3 Revised plan submittal location             10    10     10
+41   R4.4 Plumbing permit before building permit     N/A   N/A    N/A
+42   R4.5 Express review process for resubmittal       7     8      9
+43   R5.1 Open permits and code violations record     10    10     10
+44   R5.2 Tenant complaint about landlord              7     8      9
+45   R5.3 Pig permit for pet pig                       8     9     10
+46   R5.4 RV parking rules on residential propert      7     8      9
+47   R5.5 Boarding up vacant building                  8     9      9
