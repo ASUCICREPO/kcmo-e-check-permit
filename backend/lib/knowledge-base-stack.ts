@@ -40,7 +40,7 @@ export interface KnowledgeBaseStackProps extends cdk.StackProps {
   inboundQueue: sqs.IQueue;
   /** Outbound SQS queue from EmailIngestionStack — receives draft responses */
   outboundQueue: sqs.IQueue;
-  /** Crawler bucket from CrawlerStack — holds kb-documents/ for KB ingestion */
+  /** Crawler bucket from CrawlerStack — holds test-kb-docs/ for KB ingestion */
   crawlerBucket: s3.IBucket;
 }
 
@@ -69,8 +69,9 @@ export class KnowledgeBaseStack extends cdk.Stack {
 
     const vectorIndex = new s3vectors.VectorIndex(this, "KcmoVectorIndex", {
       vectorBucket,
-      vectorIndexName: "kcmo-kb-index",
+      vectorIndexName: "kcmo-kb-index-v321",
       dimension: embeddingsModel.vectorDimensions!,
+      nonFilterableMetadataKeys: ['AMAZON_BEDROCK_TEXT', 'AMAZON_BEDROCK_METADATA'],
     });
 
     // ==================== Supplemental Data Storage ====================
@@ -87,7 +88,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
 
     // ==================== Knowledge Base ====================
     const kb = new bedrock.VectorKnowledgeBase(this, "KnowledgeBase", {
-      name: cfg.knowledgeBaseName,
+      name: "kcmo-knowledge-base-v321",
       description: "KCMO e-check permit KB — sources: ECS web crawler, municipal codes",
       embeddingsModel,
       vectorStore: vectorIndex,
@@ -105,7 +106,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
       bucket: crawlerBucket,
       knowledgeBase: kb,
       dataSourceName: "kcmo-kb-docs-source",
-      inclusionPrefixes: ["kb-documents/kb-data-source/"],
+      inclusionPrefixes: ["test-kb-docs/kb-data-source/"],
       chunkingStrategy: bedrock.ChunkingStrategy.DEFAULT,
       parsingStrategy: bedrock.ParsingStrategy.bedrockDataAutomation(),
     });
@@ -150,7 +151,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
       environment: {
-        KNOWLEDGE_BASE_ID:   kb.knowledgeBaseId,
+        KNOWLEDGE_BASE_ID:   "WREQE3H2JK",
         BEDROCK_MODEL_ID:    cfg.bedrockModelId,
         OUTBOUND_QUEUE_URL:  outboundQueue.queueUrl,
         EMAIL_BUCKET_NAME:   emailBucket.bucketName,
@@ -179,13 +180,13 @@ export class KnowledgeBaseStack extends cdk.Stack {
 
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["s3:GetObject"],
-      resources: [`${crawlerBucket.bucketArn}/kb-documents/*`],
+      resources: [`${crawlerBucket.bucketArn}/test-kb-docs/*`],
     }));
 
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["s3:ListBucket"],
       resources: [crawlerBucket.bucketArn],
-      conditions: { StringLike: { "s3:prefix": ["kb-documents/*"] } },
+      conditions: { StringLike: { "s3:prefix": ["test-kb-docs/*"] } },
     }));
 
     // ==================== KB Sync Lambda ====================
@@ -215,13 +216,13 @@ export class KnowledgeBaseStack extends cdk.Stack {
     }));
 
     // ==================== EventBridge Sync Rules ====================
-    // Rule 1: Monthly — sync kb-documents/ on the 1st of every month at 05:00 UTC
+    // Rule 1: Monthly — sync test-kb-docs/ on the 1st of every month at 05:00 UTC
     new events.Rule(this, "KbSyncMonthly", {
       ruleName: "kcmo-kb-sync-monthly",
-      description: "Monthly KB sync — ingests kb-documents/ into Bedrock Knowledge Base",
+      description: "Monthly KB sync — ingests test-kb-docs/ into Bedrock Knowledge Base",
       schedule: events.Schedule.expression("cron(0 5 1 * ? *)"),
       targets: [new events_targets.LambdaFunction(kbSyncFn, {
-        event: events.RuleTargetInput.fromObject({ syncPrefix: "kb-documents/" }),
+        event: events.RuleTargetInput.fromObject({ syncPrefix: "test-kb-docs/" }),
       })],
     });
 
