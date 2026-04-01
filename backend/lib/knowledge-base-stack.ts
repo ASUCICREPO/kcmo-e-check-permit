@@ -111,7 +111,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
       parsingStrategy: bedrock.ParsingStrategy.bedrockDataAutomation(),
     });
 
-    new bedrock.S3DataSource(this, "AdminResponsesDataSource", {
+    const adminResponsesDataSource = new bedrock.S3DataSource(this, "AdminResponsesDataSource", {
       bucket: crawlerBucket,
       knowledgeBase: kb,
       dataSourceName: "kcmo-admin-responses-source",
@@ -151,7 +151,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
       environment: {
-        KNOWLEDGE_BASE_ID:   "WREQE3H2JK",
+        KNOWLEDGE_BASE_ID:   kb.knowledgeBaseId,
         BEDROCK_MODEL_ID:    cfg.bedrockModelId,
         OUTBOUND_QUEUE_URL:  outboundQueue.queueUrl,
         EMAIL_BUCKET_NAME:   emailBucket.bucketName,
@@ -207,6 +207,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
       environment: {
         KNOWLEDGE_BASE_ID: kb.knowledgeBaseId,
         DATA_SOURCE_ID:    kbDocsDataSource.dataSourceId,
+        ADMIN_RESPONSES_DATA_SOURCE_ID: adminResponsesDataSource.dataSourceId,
       },
     });
 
