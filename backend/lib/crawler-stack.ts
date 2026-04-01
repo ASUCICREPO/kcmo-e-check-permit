@@ -1,9 +1,13 @@
+import * as path from 'path';
+import * as os from 'os';
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as events_targets from 'aws-cdk-lib/aws-events-targets';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { WebCrawlerConstruct } from '../web_crawler_construct';
 
@@ -179,6 +183,49 @@ export class CrawlerStack extends cdk.Stack {
       const ruleIndex = Math.floor(i / CHUNK);
       scheduleRules[ruleIndex].addTarget(makeTarget(crawlerJobs[i]));
     }
+
+    // ================================================================
+    // Pre-crawl purge Lambda — deletes kb-documents/ before each
+    // weekly crawl so the KB ingests only fresh content.
+    // ADR: Separate purge Lambda | Rationale: guarantees a clean slate
+    //      before any ECS task writes, handles stale data from removed
+    //      jobs. Alternative: per-job purge in container (rejected —
+    //      doesn't clean up removed jobs' prefixes)
+    // ================================================================
+    const lambdaArch = os.arch() === 'arm64'
+      ? lambda.Architecture.ARM_64
+      : lambda.Architecture.X86_64;
+
+    const purgeFn = new lambda.Function(this, 'KbPurgeService', {
+      functionName: 'kcmo-kb-purge-service',
+      runtime: lambda.Runtime.PYTHON_3_12,
+      architecture: lambdaArch,
+      handler: 'index.lambda_handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'kb-purge-service')),
+      timeout: cdk.Duration.minutes(5),
+      memorySize: 256,
+      logGroup: new logs.LogGroup(this, 'KbPurgeLogs', {
+        logGroupName: '/kcmo-chatbot/kb-purge',
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
+      environment: {
+        BUCKET_NAME: crawler.bucket.bucketName,
+        PREFIX: 'kb-documents/',
+      },
+    });
+
+    // IAM: list + delete scoped to kb-documents/ only
+    crawler.bucket.grantRead(purgeFn, 'kb-documents/*');
+    crawler.bucket.grantDelete(purgeFn, 'kb-documents/*');
+
+    // EventBridge: 15 minutes before crawler (02:45 UTC every Sunday)
+    new events.Rule(this, 'KbPurgeSchedule', {
+      ruleName: 'kcmo-kb-purge-weekly',
+      description: 'Pre-crawl purge — deletes kb-documents/ 15 min before weekly crawler run',
+      schedule: events.Schedule.expression('cron(45 2 ? * SUN *)'),
+      targets: [new events_targets.LambdaFunction(purgeFn)],
+    });
 
     // ================================================================
     // Outputs
