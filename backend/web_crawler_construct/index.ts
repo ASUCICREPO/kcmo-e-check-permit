@@ -254,8 +254,6 @@ export class WebCrawlerConstruct extends Construct {
         exclude: [
           "backend/node_modules",
           "backend/cdk.out",
-          "frontend/node_modules",
-          "frontend/.next",
           "cdk_deployment",
           "test_configs",
           "output",
