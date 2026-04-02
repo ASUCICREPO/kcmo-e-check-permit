@@ -5,12 +5,6 @@ Polls Outbound SQS queue, sends draft review email via SES.
 ADR: Email Dispatch Service Implementation
 Rationale: Decouples draft generation from email delivery; enables retry logic
 Alternative: Direct SES call from Response Generator (rejected - no retry isolation)
-
-CROSS-ACCOUNT TESTING NOTES:
-- Lines marked "# TESTING ONLY" use STS AssumeRole for cross-account SES.
-  Comment them out for production.
-- Lines marked "# PRODUCTION" are commented out for testing.
-  Uncomment them for production.
 """
 import json
 import os
@@ -19,43 +13,12 @@ from typing import Dict, Any
 import boto3
 from botocore.exceptions import ClientError
 
-# TESTING ONLY — STS client for cross-account role assumption
-sts = boto3.client('sts')
-SES_ROLE_ARN = os.environ.get('SES_ROLE_ARN')
-SES_REGION = os.environ.get('SES_REGION', 'us-east-1')
-
-# PRODUCTION — direct SES client (uncomment, comment out STS lines above):
-# ses = boto3.client('ses')
+ses = boto3.client('ses')
 
 print(f"[INIT] Outbound Lambda initialized")
-print(f"[INIT] SES_ROLE_ARN={SES_ROLE_ARN}")  # TESTING ONLY
-print(f"[INIT] SES_REGION={SES_REGION}")        # TESTING ONLY
 print(f"[INIT] OUTBOUND_EMAIL={os.environ.get('OUTBOUND_EMAIL_ADDRESS')}")
 print(f"[INIT] STAFF_REVIEW_EMAIL={os.environ.get('STAFF_REVIEW_EMAIL')}")
 
-
-# TESTING ONLY — get SES client via cross-account role assumption
-# For production: comment out this function and use the module-level ses client
-def get_ses_client():
-    """Get SES client using cross-account role"""
-    print(f"[SES] Assuming role: {SES_ROLE_ARN}")
-    try:
-        credentials = sts.assume_role(
-            RoleArn=SES_ROLE_ARN,
-            RoleSessionName='outbound-email-sender'
-        )['Credentials']
-        print(f"[SES] ✓ Role assumed successfully")
-    except Exception as e:
-        print(f"[SES] ✗ Failed to assume role: {e}")
-        raise
-
-    return boto3.client(
-        'ses',
-        region_name=SES_REGION,
-        aws_access_key_id=credentials['AccessKeyId'],
-        aws_secret_access_key=credentials['SecretAccessKey'],
-        aws_session_token=credentials['SessionToken'],
-    )
 
 
 def lambda_handler(event: dict, context) -> dict:
@@ -82,13 +45,12 @@ def lambda_handler(event: dict, context) -> dict:
             except Exception as e:
                 email_id = message_body.get('email_id', 'unknown') if 'message_body' in locals() else 'unknown'
                 print(f"[OUTBOUND] ✗ Error processing email_id={email_id}: {e}")
-                # PRODUCTION — structured logging (uncomment):
-                # print(json.dumps({
-                #     'event_type': 'DISPATCH_ERROR',
-                #     'email_id': email_id,
-                #     'error': str(e),
-                #     'timestamp': datetime.utcnow().isoformat()
-                # }))
+                print(json.dumps({
+                    'event_type': 'DISPATCH_ERROR',
+                    'email_id': email_id,
+                    'error': str(e),
+                    'timestamp': datetime.utcnow().isoformat()
+                }))
                 raise
 
         print(f"[OUTBOUND] ✓ All records processed")
@@ -120,9 +82,6 @@ def process_draft_email(
 
     print(f"[SES-SEND] Sending to={staff_review_email}, subject={email_subject}")
     try:
-        ses = get_ses_client()  # TESTING ONLY — for production comment out and use module-level ses
-        # PRODUCTION:
-        # ses.send_email(
         ses.send_email(
             Source=outbound_email,
             Destination={'ToAddresses': [staff_review_email]},
@@ -132,13 +91,12 @@ def process_draft_email(
             }
         )
         print(f"[SES-SEND] ✓ Email sent: email_id={email_id}")
-        # PRODUCTION — structured logging (uncomment):
-        # print(json.dumps({
-        #     'event_type': 'DRAFT_DISPATCHED',
-        #     'email_id': email_id,
-        #     'recipient': 'staff-review-inbox',
-        #     'timestamp': datetime.utcnow().isoformat()
-        # }))
+        print(json.dumps({
+            'event_type': 'DRAFT_DISPATCHED',
+            'email_id': email_id,
+            'recipient': 'staff-review-inbox',
+            'timestamp': datetime.utcnow().isoformat()
+        }))
     except ClientError as e:
         print(f"[SES-SEND] ✗ SES error for email_id={email_id}: {str(e)}")
         raise
