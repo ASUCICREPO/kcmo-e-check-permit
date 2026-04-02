@@ -1,0 +1,57 @@
+version: 0.2
+
+env:
+  variables:
+    NODE_VERSION: "18"
+    PYTHON_VERSION: "3.11"
+  # VPC_ID will be passed from CodeBuild project environment
+
+phases:
+  install:
+    runtime-versions:
+      python: $PYTHON_VERSION
+      nodejs: $NODE_VERSION
+    commands:
+      - echo "🚀 Installing dependencies for VPC deployment..."
+      - npm install -g aws-cdk
+      - pip install -r Backend/AI-Scottsdale-plan-review-v1-backend/requirements.txt
+      - aws --version
+      - echo "📦 CDK version $(cdk --version)"
+
+  pre_build:
+    commands:
+      - echo "🏗️ Setting up VPC-enabled CDK environment..."
+      - export CDK_DEFAULT_ACCOUNT=$AWS_ACCOUNT
+      - export CDK_DEFAULT_REGION=$AWS_REGION
+      - echo "Account:$AWS_ACCOUNT, Region:$AWS_REGION"
+      - echo "VPC ID:$VPC_ID"
+      - echo "🔍 Validating VPC exists..."
+      - aws ec2 describe-vpcs --vpc-ids $VPC_ID --query 'Vpcs[0].State' --output text
+      - echo "✅ VPC validation passed"
+      - echo "📁 Changing to CDK directory..."
+      - cd Backend/AI-Scottsdale-plan-review-v1-backend
+      - echo "📦 Installing CDK dependencies first..."
+      - npm install
+      - echo "🔄 Bootstrapping CDK environment from project directory..."
+      - cdk bootstrap
+      - echo "✅ CDK bootstrap completed"
+      - cd ../..
+
+  build:
+    commands:
+      - echo "📁 Navigating to Backend directory..."
+      - cd Backend/AI-Scottsdale-plan-review-v1-backend
+      - echo "🔧 Deploying VPC-enabled backend infrastructure..."
+      - cdk deploy AiScottsdalePlanReviewV1BackendStack --require-approval never
+      - echo "✅ Backend deployed"
+      - echo "🌐 Deploying Amplify infrastructure..."
+      - cdk deploy AmplifyHostingStack --require-approval never
+      - echo "✅ Amplify infrastructure deployed"
+      - echo "📝 Verifying stack outputs..."
+      - aws cloudformation describe-stacks --stack-name AiScottsdalePlanReviewV1BackendStack --query 'Stacks[0].Outputs'
+      - aws cloudformation describe-stacks --stack-name AmplifyHostingStack --query 'Stacks[0].Outputs'
+
+  post_build:
+    commands:
+      - echo "✅ VPC-enabled CDK deployment completed!"
+      - echo "📤 Outputs available via CloudFormation stacks"
