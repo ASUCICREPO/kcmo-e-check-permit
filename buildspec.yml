@@ -1,57 +1,81 @@
 version: 0.2
 
+# ============================================================
+# KCMO Chatbot — CDK Deployment Buildspec
+# Deploys 3 stacks in order:
+#   1. KcmoChatbotCrawlerStack  (ECS crawler, S3 bucket, purge Lambda)
+#   2. EmailIngestionStack       (SES, SQS, email Lambdas)
+#   3. KcmoChatbotKBStack        (Bedrock KB, response generator, KB sync)
+#
+# Required CodeBuild env vars (set by deploy.sh):
+#   AWS_ACCOUNT, AWS_REGION, VPC_ID
+# Required: backend/.env must exist (copied by deploy.sh or pre-configured)
+# ============================================================
+
 env:
   variables:
-    NODE_VERSION: "18"
-    PYTHON_VERSION: "3.11"
-  # VPC_ID will be passed from CodeBuild project environment
+    NODE_VERSION: "22"
 
 phases:
   install:
     runtime-versions:
-      python: $PYTHON_VERSION
       nodejs: $NODE_VERSION
     commands:
-      - echo "🚀 Installing dependencies for VPC deployment..."
+      - echo "Installing CDK CLI..."
       - npm install -g aws-cdk
-      - pip install -r Backend/AI-Scottsdale-plan-review-v1-backend/requirements.txt
-      - aws --version
-      - echo "📦 CDK version $(cdk --version)"
+      - echo "CDK version $(cdk --version)"
 
   pre_build:
     commands:
-      - echo "🏗️ Setting up VPC-enabled CDK environment..."
+      - echo "Setting up CDK environment..."
       - export CDK_DEFAULT_ACCOUNT=$AWS_ACCOUNT
       - export CDK_DEFAULT_REGION=$AWS_REGION
-      - echo "Account:$AWS_ACCOUNT, Region:$AWS_REGION"
-      - echo "VPC ID:$VPC_ID"
-      - echo "🔍 Validating VPC exists..."
+      - echo "Account:$AWS_ACCOUNT Region:$AWS_REGION VPC:$VPC_ID"
+
+      # Validate VPC
+      - echo "Validating VPC..."
       - aws ec2 describe-vpcs --vpc-ids $VPC_ID --query 'Vpcs[0].State' --output text
-      - echo "✅ VPC validation passed"
-      - echo "📁 Changing to CDK directory..."
-      - cd Backend/AI-Scottsdale-plan-review-v1-backend
-      - echo "📦 Installing CDK dependencies first..."
-      - npm install
-      - echo "🔄 Bootstrapping CDK environment from project directory..."
-      - cdk bootstrap
-      - echo "✅ CDK bootstrap completed"
-      - cd ../..
+
+      # Install CDK project dependencies
+      - cd backend
+      - echo "Installing CDK dependencies..."
+      - npm ci
+
+      # Bootstrap CDK (idempotent — safe to run every time)
+      - echo "Bootstrapping CDK..."
+      - npx cdk bootstrap aws://$AWS_ACCOUNT/$AWS_REGION
+      - echo "CDK bootstrap complete"
+
+      # Synthesize all stacks to catch errors early
+      - echo "Synthesizing stacks..."
+      - npx cdk synth -c vpcId=$VPC_ID --quiet
+      - echo "Synth complete — no errors"
 
   build:
     commands:
-      - echo "📁 Navigating to Backend directory..."
-      - cd Backend/AI-Scottsdale-plan-review-v1-backend
-      - echo "🔧 Deploying VPC-enabled backend infrastructure..."
-      - cdk deploy AiScottsdalePlanReviewV1BackendStack --require-approval never
-      - echo "✅ Backend deployed"
-      - echo "🌐 Deploying Amplify infrastructure..."
-      - cdk deploy AmplifyHostingStack --require-approval never
-      - echo "✅ Amplify infrastructure deployed"
-      - echo "📝 Verifying stack outputs..."
-      - aws cloudformation describe-stacks --stack-name AiScottsdalePlanReviewV1BackendStack --query 'Stacks[0].Outputs'
-      - aws cloudformation describe-stacks --stack-name AmplifyHostingStack --query 'Stacks[0].Outputs'
+      - echo "Deploying KcmoChatbotCrawlerStack..."
+      - npx cdk deploy KcmoChatbotCrawlerStack -c vpcId=$VPC_ID --require-approval never --outputs-file ../cdk-outputs-crawler.json
+      - echo "CrawlerStack deployed"
+
+      - echo "Deploying EmailIngestionStack..."
+      - npx cdk deploy EmailIngestionStack -c vpcId=$VPC_ID --require-approval never --outputs-file ../cdk-outputs-email.json
+      - echo "EmailIngestionStack deployed"
+
+      - echo "Deploying KcmoChatbotKBStack..."
+      - npx cdk deploy KcmoChatbotKBStack -c vpcId=$VPC_ID --require-approval never --outputs-file ../cdk-outputs-kb.json
+      - echo "KBStack deployed"
 
   post_build:
     commands:
-      - echo "✅ VPC-enabled CDK deployment completed!"
-      - echo "📤 Outputs available via CloudFormation stacks"
+      - echo "Verifying stack outputs..."
+      - aws cloudformation describe-stacks --stack-name KcmoChatbotCrawlerStack --query 'Stacks[0].Outputs' --output table
+      - aws cloudformation describe-stacks --stack-name EmailIngestionStack --query 'Stacks[0].Outputs' --output table
+      - aws cloudformation describe-stacks --stack-name KcmoChatbotKBStack --query 'Stacks[0].Outputs' --output table
+      - echo "All 3 stacks deployed successfully"
+
+artifacts:
+  files:
+    - cdk-outputs-crawler.json
+    - cdk-outputs-email.json
+    - cdk-outputs-kb.json
+  discard-paths: yes
