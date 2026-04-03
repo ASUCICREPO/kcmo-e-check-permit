@@ -1,283 +1,139 @@
 # Deployment Guide
 
-This guide provides step-by-step instructions for deploying [INSERT_PROJECT_NAME].
-
----
-
 ## Table of Contents
 
-- [Deployment Guide](#deployment-guide)
-  - [Requirements](#requirements)
-  - [Pre-Deployment](#pre-deployment)
-    - [AWS Account Setup](#aws-account-setup)
-    - [CLI Tools Installation](#cli-tools-installation)
-    - [Environment Configuration](#environment-configuration)
-  - [Deployment](#deployment)
-    - [Backend Deployment](#backend-deployment)
-    - [Frontend Deployment](#frontend-deployment)
-  - [Post-Deployment Verification](#post-deployment-verification)
-  - [Troubleshooting](#troubleshooting)
-
----
+- [Requirements](#requirements)
+- [Pre-Deployment](#pre-deployment)
+- [Environment Variables](#environment-variables)
+- [Deployment](#deployment)
+- [Post-Deployment Verification](#post-deployment-verification)
 
 ## Requirements
 
-Before you deploy, you must have the following:
+Before you deploy, you need:
 
-### Accounts
-- [ ] **AWS Account** - [Create an AWS Account](https://aws.amazon.com/)
-- [ ] [INSERT_ADDITIONAL_ACCOUNT_REQUIREMENTS]
-
-### CLI Tools
-- [ ] **AWS CLI** (v2.x) - [Install AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-- [ ] **Node.js** (v18.x or later) - [Install Node.js](https://nodejs.org/)
-- [ ] **npm** (v9.x or later) - Included with Node.js
-- [ ] **AWS CDK** (v2.x) - Install via `npm install -g aws-cdk`
-- [ ] [INSERT_ADDITIONAL_CLI_TOOLS]
-
-### Access Permissions
-- [ ] AWS IAM user/role with permissions for:
-  - CloudFormation
-  - Lambda
-  - API Gateway
-  - S3
-  - [INSERT_ADDITIONAL_AWS_SERVICES]
-- [ ] [INSERT_ADDITIONAL_PERMISSIONS]
-
-### Software Dependencies
-- [ ] Git - [Install Git](https://git-scm.com/downloads)
-- [ ] [INSERT_ADDITIONAL_DEPENDENCIES]
-
----
+- **AWS Account** with permissions to create Lambda, S3, SQS, SES, ECS, ECR, Bedrock, EventBridge, IAM, and CloudWatch resources
+- **AWS CLI** v2 ([install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)) configured with `aws configure`
+- **Node.js** 20+ and **npm**
+- **Docker** (for building the web crawler container image)
+- **AWS CDK** v2 — install with `npm install -g aws-cdk`
+- **Bedrock model access** — enable `Claude Sonnet` (Anthropic) and `Titan Embeddings G1 - Text v2` (Amazon) in your account via Bedrock Console → Model access → Manage model access
+- **Verified email addresses in SES** — three addresses you control: inbound inquiry address, outbound/noreply address, and staff review address. SES email receiving is only available in `us-east-1`, `us-west-2`, and `eu-west-1`.
 
 ## Pre-Deployment
 
-### AWS Account Setup
+1. **Clone the repository** and open a terminal in the project root.
 
-1. **Configure AWS CLI**
-   ```bash
-   aws configure
-   ```
-   Enter your:
-   - AWS Access Key ID
-   - AWS Secret Access Key
-   - Default region: `us-east-1` (or [INSERT_PREFERRED_REGION])
-   - Default output format: `json`
-
-2. **Bootstrap CDK** (first-time CDK users only)
-   ```bash
-   cdk bootstrap aws://[ACCOUNT_ID]/[REGION]
-   ```
-   > **[PLACEHOLDER]** Replace `[ACCOUNT_ID]` with your AWS account ID and `[REGION]` with your deployment region
-
-### CLI Tools Installation
-
-1. **Install Node.js dependencies for backend**
+2. **Install backend dependencies:**
    ```bash
    cd backend
    npm install
    ```
 
-2. **Install Node.js dependencies for frontend**
+3. **CDK bootstrap** (once per account/region):
    ```bash
-   cd frontend
-   npm install
+   cdk bootstrap aws://ACCOUNT_ID/REGION
    ```
+   Replace `ACCOUNT_ID` with your 12-digit AWS account ID and `REGION` with your deployment region.
 
-3. **Install AWS CDK globally** (if not already installed)
+4. **Verify email addresses in SES:**
    ```bash
-   npm install -g aws-cdk
+   aws ses verify-email-identity --email-address inbound@yourdomain.com --region us-east-1
+   aws ses verify-email-identity --email-address outbound@yourdomain.com --region us-east-1
+   aws ses verify-email-identity --email-address staff@yourdomain.com --region us-east-1
    ```
+   Click the verification link in each inbox before deploying.
 
-### Environment Configuration
-
-1. **Create environment configuration file**
-   
-   [INSERT_ENV_CONFIGURATION_INSTRUCTIONS]
-   
+5. **Configure `.env` file:**
    ```bash
-   # Example: Create .env file
    cp .env.example .env
    ```
+   Edit `.env` with your values (see Environment Variables below).
 
-2. **Configure required environment variables**
-   
-   [INSERT_ENV_VARIABLES_TABLE]
-   
-   | Variable | Description | Example |
-   |----------|-------------|---------|
-   | `[INSERT_VAR_1]` | [INSERT_DESCRIPTION] | [INSERT_EXAMPLE] |
-   | `[INSERT_VAR_2]` | [INSERT_DESCRIPTION] | [INSERT_EXAMPLE] |
-   | `[INSERT_VAR_3]` | [INSERT_DESCRIPTION] | [INSERT_EXAMPLE] |
+## Environment Variables
 
-3. **[INSERT_ADDITIONAL_CONFIGURATION_STEPS]**
-   
-   > **Important**: [INSERT_IMPORTANT_NOTES]
+Copy `backend/.env.example` to `backend/.env` and configure:
 
----
+### Required Variables
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `INBOUND_EMAIL_ADDRESS` | Address citizens send permit inquiries to | `inbound@yourdomain.com` |
+| `OUTBOUND_EMAIL_ADDRESS` | Sender address for outbound staff emails | `outbound@yourdomain.com` |
+| `STAFF_REVIEW_EMAIL` | Staff inbox that receives `[AI DRAFT]` emails | `staff@yourdomain.com` |
+| `ORIGINAL_ACCOUNT_ID` | AWS account ID where SES identities are verified | `123456789012` |
+| `ORIGINAL_ACCOUNT_REGION` | Region of the SES identity account | `us-east-1` |
+| `TEST_ACCOUNT_ID` | AWS account ID for CDK deployment | `123456789012` |
+
+### Optional Variables (with defaults)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `KNOWLEDGE_BASE_NAME` | Bedrock Knowledge Base name | `kcmo-knowledge-base` |
+| `BEDROCK_MODEL_ID` | Bedrock inference profile ID | `us.anthropic.claude-sonnet-4-6` |
+| `INBOUND_QUEUE_NAME` | SQS inbound queue name | `email-inbound-queue` |
+| `OUTBOUND_QUEUE_NAME` | SQS outbound queue name | `email-outbound-queue` |
+| `QUEUE_VISIBILITY_TIMEOUT_SEC` | SQS visibility timeout in seconds | `300` |
+| `QUEUE_RETENTION_DAYS` | SQS message retention in days | `4` |
+| `DLQ_MAX_RECEIVE_COUNT` | Retries before DLQ | `3` |
+| `RESPONSE_GENERATOR_TIMEOUT_SEC` | Response Generator Lambda timeout | `300` |
+| `RESPONSE_GENERATOR_MEMORY_MB` | Response Generator Lambda memory | `512` |
+| `EMAIL_DISPATCH_TIMEOUT_SEC` | Email Dispatch Lambda timeout | `300` |
+| `EMAIL_DISPATCH_MEMORY_MB` | Email Dispatch Lambda memory | `256` |
+| `LOG_RETENTION_DAYS` | CloudWatch log retention in days | `90` |
 
 ## Deployment
 
-### Backend Deployment
-
-1. **Navigate to the backend directory**
+1. **Preview changes (optional but recommended):**
    ```bash
    cd backend
+   cdk diff --all
    ```
 
-2. **Synthesize the CloudFormation template** (optional, for review)
+2. **Deploy all stacks:**
    ```bash
-   cdk synth
+   cdk deploy --all --require-approval never
    ```
+   CDK deploys stacks in dependency order: `KcmoChatbotCrawlerStack` → `EmailIngestionStack` → `KcmoChatbotKBStack`. Expected deployment time: 15–20 minutes (includes building and pushing the Docker crawler image).
 
-3. **Deploy the backend stack**
+3. **Note the stack outputs.** After deployment completes, CDK prints key outputs:
+   - `KcmoChatbotKBStack.KnowledgeBaseId` — Bedrock KB ID
+   - `KcmoChatbotCrawlerStack.CrawlerBucketName` — S3 bucket for crawler output
+   - `KcmoChatbotKBStack.DataSourceId` — KB docs data source ID
+
+   Or deploy stacks individually in order:
    ```bash
-   cdk deploy
+   cdk deploy KcmoChatbotCrawlerStack
+   cdk deploy EmailIngestionStack
+   cdk deploy KcmoChatbotKBStack
    ```
-   
-   When prompted:
-   - Review the IAM changes
-   - Type `y` to confirm deployment
-
-4. **Note the outputs**
-   
-   After deployment, note down the following outputs:
-   - **API Endpoint**: `[INSERT_OUTPUT_NAME]`
-   - **[INSERT_ADDITIONAL_OUTPUT]**: [INSERT_DESCRIPTION]
-   
-   > **Important**: Save these values as they will be needed for frontend configuration
-
-### Frontend Deployment
-
-1. **Navigate to the frontend directory**
-   ```bash
-   cd frontend
-   ```
-
-2. **Configure the frontend environment**
-   
-   [INSERT_FRONTEND_CONFIG_INSTRUCTIONS]
-   
-   ```bash
-   # Example: Update API endpoint
-   echo "NEXT_PUBLIC_API_URL=[YOUR_API_ENDPOINT]" >> .env.local
-   ```
-
-3. **Build the frontend**
-   ```bash
-   npm run build
-   ```
-
-4. **Deploy the frontend**
-   
-   [INSERT_FRONTEND_DEPLOYMENT_METHOD]
-   
-   **Option A: Deploy to Vercel**
-   ```bash
-   npx vercel --prod
-   ```
-   
-   **Option B: Deploy to AWS Amplify**
-   ```bash
-   [INSERT_AMPLIFY_COMMANDS]
-   ```
-   
-   **Option C: [INSERT_ALTERNATIVE_DEPLOYMENT]**
-   ```bash
-   [INSERT_COMMANDS]
-   ```
-
----
 
 ## Post-Deployment Verification
 
-### Verify Backend Deployment
+1. **Activate the SES receipt rule set** (required — AWS does not auto-activate):
+   - AWS Console → SES → Email receiving → Rule sets
+   - Select the rule set and click **Set as active**
+   - Verify two rules exist: one routing inbound inquiries to `raw-emails/`, one routing CC'd replies to `admin-responses/`
 
-1. **Check CloudFormation stack status**
-   ```bash
-   aws cloudformation describe-stacks --stack-name [INSERT_STACK_NAME]
-   ```
-   
-   Expected status: `CREATE_COMPLETE` or `UPDATE_COMPLETE`
+2. **Enable Bedrock model access** (if not done already):
+   - AWS Console → Bedrock → Model access → Manage model access
+   - Enable `Claude Sonnet` (Anthropic) and `Titan Embeddings G1 - Text v2` (Amazon)
 
-2. **Test API endpoint**
-   ```bash
-   curl -X GET [INSERT_API_ENDPOINT]/[INSERT_TEST_PATH]
-   ```
-   
-   Expected response: [INSERT_EXPECTED_RESPONSE]
+3. **Trigger an initial web crawl:**
+   - ECS Console → Clusters → `web-crawler-cluster-WebCrawler` → Run new task, or wait for the Sunday 3:00 AM UTC automatic crawl
+   - Monitor crawl progress in CloudWatch: `/kcmo-chatbot/web-crawler`
 
-3. **Check Lambda functions**
-   ```bash
-   aws lambda list-functions --query "Functions[?contains(FunctionName, '[INSERT_FUNCTION_PREFIX]')]"
-   ```
+4. **Sync the Knowledge Base:**
+   - Lambda Console → `kcmo-kb-sync-service` → Test tab
+   - Use event payload: `{ "syncPrefix": "test-kb-docs/" }`
+   - Monitor the ingestion job in Bedrock Console → Knowledge Bases → Ingestion jobs (status: `IN_PROGRESS` → `COMPLETE`)
 
-### Verify Frontend Deployment
+5. **End-to-end test:**
+   - Send an email to `INBOUND_EMAIL_ADDRESS` with a permit question
+   - Verify an `[AI DRAFT]` email arrives at `STAFF_REVIEW_EMAIL` within 60 seconds
+   - If no draft arrives, check CloudWatch logs at `/kcmo-chatbot/response-generator`
 
-1. **Access the application**
-   
-   Navigate to: `[INSERT_FRONTEND_URL]`
-
-2. **Test basic functionality**
-   - [ ] [INSERT_TEST_CASE_1]
-   - [ ] [INSERT_TEST_CASE_2]
-   - [ ] [INSERT_TEST_CASE_3]
-
----
-
-## Troubleshooting
-
-### Common Issues
-
-#### Issue: [INSERT_COMMON_ISSUE_1]
-**Symptoms**: [INSERT_SYMPTOMS]
-
-**Solution**:
-```bash
-[INSERT_SOLUTION_COMMANDS]
-```
-
-#### Issue: [INSERT_COMMON_ISSUE_2]
-**Symptoms**: [INSERT_SYMPTOMS]
-
-**Solution**:
-[INSERT_SOLUTION_STEPS]
-
-#### Issue: CDK Bootstrap Error
-**Symptoms**: Error message about CDK not being bootstrapped
-
-**Solution**:
-```bash
-cdk bootstrap aws://[ACCOUNT_ID]/[REGION]
-```
-
-#### Issue: Permission Denied
-**Symptoms**: Access denied errors during deployment
-
-**Solution**:
-- Verify your AWS credentials are configured correctly
-- Ensure your IAM user/role has the required permissions
-- Check if you're deploying to the correct region
-
----
-
-## Cleanup
-
-To remove all deployed resources:
-
-```bash
-cd backend
-cdk destroy
-```
-
-> **Warning**: This will delete all resources created by this stack. Make sure to backup any important data before proceeding.
-
----
-
-## Next Steps
-
-After successful deployment:
-1. Review the [User Guide](./userGuide.md) to learn how to use the application
-2. Check the [API Documentation](./APIDoc.md) for integration details
-3. See the [Modification Guide](./modificationGuide.md) for customization options
-
+6. **Test the continuous learning loop (optional):**
+   - Reply to the citizen and CC `OUTBOUND_EMAIL_ADDRESS`
+   - Verify the CC'd email appears in S3 under `admin-responses/`
+   - Trigger the admin-responses sync: Lambda Test with `{ "syncPrefix": "admin-responses/" }`

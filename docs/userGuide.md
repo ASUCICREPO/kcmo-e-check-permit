@@ -1,177 +1,68 @@
 # User Guide
 
-This guide provides step-by-step instructions for using [INSERT_PROJECT_NAME].
-
----
-
-## Prerequisites
-
-**Please ensure the application is deployed before proceeding.** 
-
-See the [Deployment Guide](./deploymentGuide.md) for deployment instructions.
-
----
+**Ensure the application is deployed.** See the [Deployment Guide](./deploymentGuide.md).
 
 ## Introduction
 
-[INSERT_APPLICATION_INTRODUCTION - Explain what the application does and its main functionality]
+The KCMO E-Check Permit Email Chatbot assists City Planning and Development Department staff by automatically drafting responses to citizen permit and building code inquiries. Staff receive AI-generated drafts by email, review and edit them, then forward approved responses to customers. Approved replies CC'd to the outbound address are captured automatically to continuously improve the AI's accuracy over time.
 
-[INSERT_PROJECT_NAME] is designed to [INSERT_PRIMARY_PURPOSE]. Users can [INSERT_KEY_CAPABILITIES].
+## Step-by-Step Usage
 
-### Key Features
-- [INSERT_FEATURE_1]
-- [INSERT_FEATURE_2]
-- [INSERT_FEATURE_3]
-- [INSERT_FEATURE_4]
+1. **Citizen sends an inquiry**
 
----
+   A citizen emails the KCMO inbound address (e.g., `inbound@yourdomain.com`) with a question about permits, building codes, or e-check procedures.
 
-## Getting Started
+2. **AI draft arrives in your inbox**
 
-### Step 1: Access the Application
+   Within 30–60 seconds, you receive an email at your staff review address with subject:
+   ```
+   [AI DRAFT] For: Citizen Name <citizen@example.com>
+   ```
+   The email contains:
+   - The original citizen inquiry (subject and body)
+   - The AI-generated draft response with permit names, code sections, bulletin references, and source URLs
+   - A note to CC the outbound address when sending your approved reply
 
-Navigate to the application URL: `[INSERT_APPLICATION_URL]`
+3. **Review the draft**
 
-![Step 1 - Application Landing Page](./media/step-1-landing-page.png)
+   Read the AI-generated response and verify:
+   - Permit names and bulletin numbers are correct (e.g., IB100, IB115, IB122)
+   - Code sections cited match the inquiry (e.g., 88-358-02-B)
+   - The answer directly addresses the citizen's question
+   - The response is appropriately concise and professional
 
-> **[PLACEHOLDER]** Please provide a screenshot of the application landing page and save as `docs/media/step-1-landing-page.png`
+4. **Edit if needed**
 
-- [INSERT_DESCRIPTION_OF_LANDING_PAGE]
+   Copy the draft response text and edit as required. Common edits include adding site-specific guidance, correcting edge cases, or simplifying language for the citizen.
 
----
+5. **Send to the citizen and capture for learning**
 
-### Step 2: [INSERT_STEP_2_NAME]
+   Compose your reply to the citizen and **CC `outbound@yourdomain.com`** when sending. CCing this address automatically captures your approved response for Knowledge Base ingestion — no other action required.
 
-[INSERT_STEP_2_INSTRUCTIONS]
+6. **Skip or handle manually**
 
-![Step 2 - [INSERT_STEP_NAME]](./media/step-2-action.png)
+   If the draft is not usable, compose your own response from scratch. CC the outbound address only if you want your manual response ingested into the Knowledge Base for future use.
 
-> **[PLACEHOLDER]** Please provide a screenshot showing [INSERT_WHAT_TO_CAPTURE] and save as `docs/media/step-2-action.png`
+## Improving the Knowledge Base
 
-- [INSERT_DESCRIPTION_OF_WHAT_USER_SEES]
-- [INSERT_ANY_IMPORTANT_NOTES]
+When staff CC `outbound@yourdomain.com` on approved replies, the system automatically:
+- Captures the CC'd email via SES receipt rules
+- Stores it in S3 under `admin-responses/`
+- Ingests it into the Bedrock Knowledge Base every day at 6:00 AM UTC
 
----
+Over time this builds a library of real staff-approved answers that the AI uses when generating future drafts, improving accuracy on common and edge-case permit questions.
 
-### Step 3: [INSERT_STEP_3_NAME]
+## Manually Triggering a Knowledge Base Sync
 
-[INSERT_STEP_3_INSTRUCTIONS]
+To sync the Knowledge Base outside the scheduled windows:
 
-![Step 3 - [INSERT_STEP_NAME]](./media/step-3-action.png)
-
-> **[PLACEHOLDER]** Please provide a screenshot showing [INSERT_WHAT_TO_CAPTURE] and save as `docs/media/step-3-action.png`
-
-- [INSERT_DESCRIPTION_OF_WHAT_USER_SEES]
-
----
-
-### Step 4: [INSERT_STEP_4_NAME]
-
-[INSERT_STEP_4_INSTRUCTIONS]
-
-![Step 4 - [INSERT_STEP_NAME]](./media/step-4-action.png)
-
-> **[PLACEHOLDER]** Please provide a screenshot showing [INSERT_WHAT_TO_CAPTURE] and save as `docs/media/step-4-action.png`
-
-- [INSERT_DESCRIPTION_OF_WHAT_USER_SEES]
-
----
-
-### Step 5: [INSERT_STEP_5_NAME - e.g., "View Results"]
-
-[INSERT_STEP_5_INSTRUCTIONS]
-
-![Step 5 - [INSERT_STEP_NAME]](./media/step-5-result.png)
-
-> **[PLACEHOLDER]** Please provide a screenshot showing the final result/output and save as `docs/media/step-5-result.png`
-
-- [INSERT_DESCRIPTION_OF_FINAL_OUTPUT]
-
----
-
-## Common Use Cases
-
-### Use Case 1: [INSERT_USE_CASE_NAME]
-
-[INSERT_USE_CASE_DESCRIPTION]
-
-**Steps:**
-1. [INSERT_STEP]
-2. [INSERT_STEP]
-3. [INSERT_STEP]
-
-![Use Case 1 Example](./media/use-case-1.png)
-
-> **[PLACEHOLDER]** Please provide a screenshot demonstrating this use case
-
----
-
-### Use Case 2: [INSERT_USE_CASE_NAME]
-
-[INSERT_USE_CASE_DESCRIPTION]
-
-**Steps:**
-1. [INSERT_STEP]
-2. [INSERT_STEP]
-3. [INSERT_STEP]
-
-![Use Case 2 Example](./media/use-case-2.png)
-
-> **[PLACEHOLDER]** Please provide a screenshot demonstrating this use case
-
----
-
-## Tips and Best Practices
-
-- **Tip 1**: [INSERT_TIP]
-- **Tip 2**: [INSERT_TIP]
-- **Tip 3**: [INSERT_TIP]
-- **Tip 4**: [INSERT_TIP]
-
----
-
-## Frequently Asked Questions (FAQ)
-
-### Q: [INSERT_QUESTION_1]
-**A:** [INSERT_ANSWER_1]
-
-### Q: [INSERT_QUESTION_2]
-**A:** [INSERT_ANSWER_2]
-
-### Q: [INSERT_QUESTION_3]
-**A:** [INSERT_ANSWER_3]
-
-### Q: [INSERT_QUESTION_4]
-**A:** [INSERT_ANSWER_4]
-
----
-
-## Troubleshooting
-
-### Issue: [INSERT_COMMON_USER_ISSUE_1]
-**Solution:** [INSERT_SOLUTION]
-
-### Issue: [INSERT_COMMON_USER_ISSUE_2]
-**Solution:** [INSERT_SOLUTION]
-
-### Issue: [INSERT_COMMON_USER_ISSUE_3]
-**Solution:** [INSERT_SOLUTION]
-
----
-
-## Getting Help
-
-If you encounter issues not covered in this guide:
-
-- [INSERT_SUPPORT_CHANNEL_1 - e.g., "Open an issue on GitHub"]
-- [INSERT_SUPPORT_CHANNEL_2 - e.g., "Contact support at email@example.com"]
-- [INSERT_SUPPORT_CHANNEL_3]
-
----
-
-## Next Steps
-
-- Explore the [API Documentation](./APIDoc.md) for programmatic access
-- Check the [Architecture Deep Dive](./architectureDeepDive.md) to understand how the system works
-- See the [Modification Guide](./modificationGuide.md) if you want to customize the application
-
+1. AWS Console → Lambda → `kcmo-kb-sync-service` → Test tab
+2. For KB documents (crawled content):
+   ```json
+   { "syncPrefix": "test-kb-docs/" }
+   ```
+3. For admin-approved responses:
+   ```json
+   { "syncPrefix": "admin-responses/" }
+   ```
+4. Click **Test** and monitor the ingestion job in Bedrock Console → Knowledge Bases.
