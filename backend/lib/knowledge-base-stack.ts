@@ -217,11 +217,14 @@ export class KnowledgeBaseStack extends cdk.Stack {
     }));
 
     // ==================== EventBridge Sync Rules ====================
-    // Rule 1: Monthly — sync test-kb-docs/ on the 1st of every month at 05:00 UTC
-    new events.Rule(this, "KbSyncMonthly", {
-      ruleName: "kcmo-kb-sync-monthly",
-      description: "Monthly KB sync — ingests test-kb-docs/ into Bedrock Knowledge Base",
-      schedule: events.Schedule.expression("cron(0 5 1 * ? *)"),
+    const kbSyncDocumentsSchedule: string = this.node.tryGetContext('kbSyncDocumentsSchedule') ?? 'cron(0 5 ? * SUN *)';
+    const kbSyncAdminResponsesSchedule: string = this.node.tryGetContext('kbSyncAdminResponsesSchedule') ?? 'cron(0 6 * * ? *)';
+
+    // Rule 1: Weekly — sync kb-documents/ every Sunday at 05:00 UTC (~2h after crawler)
+    new events.Rule(this, "KbSyncWeekly", {
+      ruleName: "kcmo-kb-sync-weekly",
+      description: "Weekly KB sync — ingests kb-documents/ into Bedrock Knowledge Base after crawler run",
+      schedule: events.Schedule.expression(kbSyncDocumentsSchedule),
       targets: [new events_targets.LambdaFunction(kbSyncFn, {
         event: events.RuleTargetInput.fromObject({ syncPrefix: "test-kb-docs/" }),
       })],
@@ -231,7 +234,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
     new events.Rule(this, "KbSyncDaily", {
       ruleName: "kcmo-kb-sync-daily",
       description: "Daily KB sync — ingests admin-responses/ into Bedrock Knowledge Base",
-      schedule: events.Schedule.expression("cron(0 6 * * ? *)"),
+      schedule: events.Schedule.expression(kbSyncAdminResponsesSchedule),
       targets: [new events_targets.LambdaFunction(kbSyncFn, {
         event: events.RuleTargetInput.fromObject({ syncPrefix: "admin-responses/" }),
       })],

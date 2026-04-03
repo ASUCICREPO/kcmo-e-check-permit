@@ -3,10 +3,7 @@
 import * as path from 'path';
 import * as dotenv from 'dotenv';
 import * as cdk from 'aws-cdk-lib';
-import {
-  SESReceiptStack,              // TESTING ONLY — remove for production
-  EmailIngestionOutboundStack,
-} from '../lib/email-ingestion-outbound-stack';
+import { EmailIngestionOutboundStack } from '../lib/email-ingestion-outbound-stack';
 import { CrawlerStack } from '../lib/crawler-stack';
 import { KnowledgeBaseStack } from '../lib/knowledge-base-stack';
 
@@ -42,7 +39,6 @@ const emailConfig = {
   outboundEmailAddress: getEnv('OUTBOUND_EMAIL_ADDRESS'),
   staffReviewEmail:     getEnv('STAFF_REVIEW_EMAIL'),
   allowedSenders,
-  originalAccount: getEnv('ORIGINAL_ACCOUNT_ID', ''), // TESTING ONLY — remove for production
 
   inboundQueueName:  getEnv('INBOUND_QUEUE_NAME',  'kcmo-inbound-queue'),
   inboundDlqName:    getEnv('INBOUND_DLQ_NAME',    'kcmo-inbound-dlq'),
@@ -92,23 +88,6 @@ const crawlerStack = new CrawlerStack(app, 'KcmoChatbotCrawlerStack', {
   description: 'KCMO Chatbot — ECS Fargate web crawler with EventBridge weekly trigger',
 });
 
-// ================================================================
-// TESTING ONLY — SES Receipt Stack (original account)
-// Remove for production.
-// ================================================================
-if (getEnv('ORIGINAL_ACCOUNT_ID', '') && getEnv('TEST_ACCOUNT_ID', '') && getEnv('CRAWLER_BUCKET_NAME', '')) {
-  new SESReceiptStack(app, 'SESReceiptStack', {
-    env: {
-      account: getEnv('ORIGINAL_ACCOUNT_ID', ''),
-      region:  getEnv('ORIGINAL_ACCOUNT_REGION', 'us-east-1'),
-    },
-    inboundEmailAddress:  emailConfig.inboundEmailAddress,
-    outboundEmailAddress: emailConfig.outboundEmailAddress,
-    newAccountId:      getEnv('TEST_ACCOUNT_ID', ''),
-    chatbotBucketName: getEnv('CRAWLER_BUCKET_NAME', ''),
-    description: 'SES receipt rules and cross-account send role (original account)',
-  });
-}
 
 // ================================================================
 // 2. Email Ingestion & Outbound Stack
