@@ -166,10 +166,23 @@ export class KnowledgeBaseStack extends cdk.Stack {
       }),
     );
 
-    // IAM: Bedrock — full access for testing
+    // IAM: Bedrock — least-privilege for KB retrieval and model invocation
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ["bedrock:*"],
-      resources: ["*"],
+      actions: ["bedrock:Retrieve"],
+      resources: [kb.knowledgeBaseArn],
+    }));
+
+    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      resources: [
+        `arn:aws:bedrock:${this.region}::foundation-model/${cfg.bedrockModelId}`,
+        `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`,
+      ],
+    }));
+
+    responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ["bedrock:GetInferenceProfile"],
+      resources: [`arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`],
     }));
 
     // IAM: read raw emails, publish drafts, write logs, read crawler docs
