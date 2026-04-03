@@ -1,12 +1,16 @@
 """
-KB Sync Service Lambda
-Triggered by two EventBridge rules:
-  - Monthly: syncs kb-documents/      (crawler output)
-  - Daily:   syncs admin-responses/   (staff-approved replies)
+KB Sync Service Lambda — triggers Bedrock StartIngestionJob.
+
+Triggered by two EventBridge rules (schedules configurable via cdk.json):
+  - Weekly (Sun 05:00 UTC): syncs kb-documents/    (crawler output)
+  - Daily  (06:00 UTC):     syncs admin-responses/ (staff-approved replies)
 
 EventBridge passes { "syncPrefix": "<prefix>" } as the event payload.
 Both rules share the same data source — Bedrock filters by prefix at
 ingestion time via the S3 data source inclusionPrefixes config.
+
+The weekly sync runs ~2h after the crawler finishes and ~2h15m after
+the kb-purge Lambda clears stale content from kb-documents/.
 """
 import json
 import os
