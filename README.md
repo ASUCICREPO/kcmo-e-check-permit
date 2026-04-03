@@ -6,11 +6,15 @@ AI-powered email response system for the Kansas City, Missouri (KCMO) City Plann
 
 **Citizen Inquiry Flow** — Email arrives, AI draft generated, staff reviews and sends response:
 
-![Citizen Inquiry Demo](./docs/media/kcmo-demo.gif)
+<p align="center">
+  <img src="./docs/media/kcmo-demo.gif" width="900" alt="Citizen Inquiry Demo"/>
+</p>
 
 **Admin CC Learning Flow** — Staff CC's outbound address, response ingested into Knowledge Base:
 
-![Admin CC Demo](./docs/media/kcmo-admin-demo.gif)
+<p align="center">
+  <img src="./docs/media/kcmo-admin-demo.gif" width="900" alt="Admin CC Demo"/>
+</p>
 
 ## Table of Contents
 
