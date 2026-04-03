@@ -18,22 +18,15 @@ bedrock_agent = boto3.client('bedrock-agent')
 
 def lambda_handler(event: dict, context) -> dict:
     knowledge_base_id = os.environ.get('KNOWLEDGE_BASE_ID')
-    kb_docs_data_source_id = os.environ.get('DATA_SOURCE_ID')
-    admin_data_source_id = os.environ.get('ADMIN_RESPONSES_DATA_SOURCE_ID')
+    data_source_id = os.environ.get('DATA_SOURCE_ID')
 
     if not knowledge_base_id:
         raise ValueError("Environment variable KNOWLEDGE_BASE_ID must be set")
-    if not kb_docs_data_source_id:
+    if not data_source_id:
         raise ValueError("Environment variable DATA_SOURCE_ID must be set")
 
     # EventBridge passes syncPrefix in the event input transformer
     sync_prefix = event.get('syncPrefix', 'kb-documents/')
-
-    # Pick the correct data source based on the sync prefix
-    if sync_prefix.startswith('admin-responses') and admin_data_source_id:
-        data_source_id = admin_data_source_id
-    else:
-        data_source_id = kb_docs_data_source_id
 
     print(json.dumps({
         'step': 'start_ingestion',
