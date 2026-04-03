@@ -1,182 +1,85 @@
-# Project Modification Guide
+# Modification Guide
 
-This guide is for developers who want to extend, customize, or modify [INSERT_PROJECT_NAME].
-
----
-
-## Introduction
-
-This document provides guidance on how to modify and extend [INSERT_PROJECT_NAME]. Whether you want to add new features, change existing behavior, or customize the application for your needs, this guide will help you understand the codebase and make changes effectively.
+This guide is for developers extending or changing the KCMO E-Check Permit Chatbot. Each section lists what to change, where the code lives, and how to make the change.
 
 ---
 
-## Table of Contents
+## Changing the LLM model
 
-- [Project Structure Overview](#project-structure-overview)
-- [Frontend Modifications](#frontend-modifications)
-- [Backend Modifications](#backend-modifications)
-- [Adding New Features](#adding-new-features)
-- [Changing AI/ML Models](#changing-aiml-models)
-- [Database Modifications](#database-modifications)
-- [Best Practices](#best-practices)
+- **What:** Use a different Bedrock model (e.g., Claude Opus or a newer Sonnet version).
+- **Where:** `backend/.env` — `BEDROCK_MODEL_ID` variable.
+- **How:** Update `BEDROCK_MODEL_ID` in `.env` and redeploy `KcmoChatbotKBStack`. The Response Generator Lambda reads this via `os.environ.get("BEDROCK_MODEL_ID")`. Always use an inference profile ID (prefix `us.`) for on-demand throughput — raw model IDs (e.g., `anthropic.claude-sonnet-4-6`) are not supported for on-demand invocation.
 
 ---
 
-## Project Structure Overview
+## Knowledge Base and data sources
 
-```
-├── backend/
-│   ├── bin/backend.ts         # CDK app entry point
-│   ├── lib/backend-stack.ts   # Infrastructure definitions
-│   ├── lambda/                # Lambda function handlers
-│   └── agent/                 # Agent configurations
-├── frontend/
-│   ├── app/                   # Next.js pages and components
-│   └── public/                # Static assets
-└── docs/                      # Documentation
-```
+- **What:** Change which websites are crawled or add new S3 data sources to the Knowledge Base.
+- **Where:**
+  - Crawler jobs: `backend/crawler-jobs.json` — per-job URL, scope type, browser mode, max depth, max pages.
+  - KB data sources: `backend/lib/knowledge-base-stack.ts` — `bedrock.S3DataSource` constructs.
+  - Sync routing: `backend/lambda/kb-sync-service/index.py` — `syncPrefix` to data source ID mapping.
+- **How:**
+  - To add or change a crawled site, edit `crawler-jobs.json` and redeploy `KcmoChatbotCrawlerStack`.
+  - To add a new S3 prefix to the Knowledge Base, create a new `bedrock.S3DataSource` construct in `knowledge-base-stack.ts` (the L2 construct only allows one `inclusionPrefix` per source), add the new data source ID as a Lambda environment variable, and update `kb-sync-service/index.py` to route to it based on `syncPrefix`.
+  - `knowledgeBaseId` and `dataSourceId` flow through CDK stack props — do not hardcode them in Lambda code.
 
 ---
 
-## Frontend Modifications
+## System prompt and agent behavior
 
-### Changing the UI Theme
-
-**Location**: `frontend/app/globals.css`
-
-[INSERT_THEME_MODIFICATION_INSTRUCTIONS]
-
-### Adding New Pages
-
-**Location**: `frontend/app/`
-
-1. Create a new directory for your page
-2. Add a `page.tsx` file
-3. [INSERT_ADDITIONAL_STEPS]
-
-### Modifying Components
-
-**Location**: `frontend/app/components/` (if exists)
-
-[INSERT_COMPONENT_MODIFICATION_INSTRUCTIONS]
+- **What:** Edit the agent's response style, tone, or instructions (e.g., more concise, different sign-off, stricter accuracy rules).
+- **Where:** `backend/lambda/response-generator/agent.py` — `SYSTEM_PROMPT` constant.
+- **How:** Update `SYSTEM_PROMPT` and redeploy `KcmoChatbotKBStack`. The prompt controls tool usage frequency, response format, accuracy requirements, and bilingual behavior. After changes, run the local smoke test against a subset of golden questions to verify quality before a full deployment.
 
 ---
 
-## Backend Modifications
+## Adding or changing agent tools
 
-### Adding New Lambda Functions
-
-**Location**: `backend/lambda/`
-
-1. Create a new file in the `lambda/` directory
-2. Implement your handler function
-3. Add the Lambda to the CDK stack in `backend/lib/backend-stack.ts`
-
-**Example**:
-```typescript
-// backend/lambda/newFunction.ts
-export const handler = async (event: any) => {
-  // Your logic here
-  return {
-    statusCode: 200,
-    body: JSON.stringify({ message: 'Success' })
-  };
-};
-```
-
-### Modifying the CDK Stack
-
-**Location**: `backend/lib/backend-stack.ts`
-
-[INSERT_CDK_MODIFICATION_INSTRUCTIONS]
-
-### Adding New API Endpoints
-
-1. Define the Lambda function
-2. Add API Gateway integration in the stack
-3. Update API documentation
+- **What:** Add new tools (e.g., a permit status lookup API) or modify the existing `knowledge_base_tool`.
+- **Where:** `backend/lambda/response-generator/agent.py` — `@tool` decorated functions and the `Agent(tools=[...])` call.
+- **How:** Define a new function with the `@tool` decorator and add it to the `Agent` constructor's `tools` list. Add any required IAM permissions in `knowledge-base-stack.ts` under the Response Generator policy statements. Add new environment variables to the Lambda's `environment` block in the stack.
 
 ---
 
-## Adding New Features
+## Changing KB retrieval settings
 
-### Feature: [INSERT_FEATURE_NAME]
-
-**Files to modify**:
-- [INSERT_FILE_1]
-- [INSERT_FILE_2]
-
-**Steps**:
-1. [INSERT_STEP_1]
-2. [INSERT_STEP_2]
-3. [INSERT_STEP_3]
+- **What:** Adjust the number of KB results retrieved or the minimum relevance score for filtering.
+- **Where:** `backend/lambda/response-generator/agent.py` — `knowledge_base_tool` function signature defaults (`number_of_results=8`, `min_score=0.5`).
+- **How:** Update the default values and redeploy. Raising `min_score` reduces noise but may miss relevant results; lowering it increases recall but may introduce less relevant content. Evaluate changes against the golden question set before deploying.
 
 ---
 
-## Changing AI/ML Models
+## Email addresses and routing
 
-### Switching Bedrock Models
-
-**Location**: [INSERT_MODEL_CONFIG_LOCATION]
-
-[INSERT_MODEL_CHANGE_INSTRUCTIONS]
-
-### Modifying Prompts
-
-**Location**: [INSERT_PROMPT_LOCATION]
-
-[INSERT_PROMPT_MODIFICATION_INSTRUCTIONS]
+- **What:** Change the inbound inquiry address, outbound sender address, or staff review inbox.
+- **Where:** `backend/.env` — `INBOUND_EMAIL_ADDRESS`, `OUTBOUND_EMAIL_ADDRESS`, `STAFF_REVIEW_EMAIL`.
+- **How:** Update `.env` and redeploy `EmailIngestionStack`. Verify all new addresses in SES before redeployment. To update `STAFF_REVIEW_EMAIL` without a full redeploy, update the Lambda environment variable directly on `email-outbound-processor` via the AWS Console or CLI.
 
 ---
 
-## Database Modifications
+## KB sync schedule
 
-### Adding New Tables
-
-[INSERT_DATABASE_MODIFICATION_INSTRUCTIONS]
-
-### Modifying Schema
-
-[INSERT_SCHEMA_MODIFICATION_INSTRUCTIONS]
+- **What:** Change how often the Knowledge Base is synced (e.g., sync admin responses every 6 hours).
+- **Where:** `backend/lib/knowledge-base-stack.ts` — `KbSyncMonthly` and `KbSyncDaily` EventBridge rules.
+- **How:** Update the `schedule` expression (e.g., `cron(0 */6 * * ? *)` for every 6 hours) and redeploy `KcmoChatbotKBStack`.
 
 ---
 
-## Best Practices
+## Crawler schedule and job configuration
 
-1. **Test locally before deploying** - Use `cdk synth` to validate changes
-2. **Use environment variables** - Don't hardcode sensitive values
-3. **Follow existing patterns** - Maintain consistency with the codebase
-4. **Update documentation** - Keep docs in sync with code changes
-5. **Version control** - Make small, focused commits
-
----
-
-## Testing Your Changes
-
-### Local Testing
-
-```bash
-# Frontend
-cd frontend
-npm run dev
-
-# Backend (synthesize CDK)
-cd backend
-cdk synth
-```
-
-### Deployment Testing
-
-```bash
-cd backend
-cdk deploy --hotswap  # For faster Lambda updates
-```
+- **What:** Change when the crawler runs, or adjust how individual sites are crawled.
+- **Where:**
+  - Schedule: `backend/cdk.json` — `crawlerSchedule` context variable.
+  - Jobs: `backend/crawler-jobs.json` — per-job settings (URL, scope, browser mode, depth, page limits).
+- **How:** Edit `crawler-jobs.json` for job-level changes (no code change required). Update `cdk.json` for schedule changes and redeploy `KcmoChatbotCrawlerStack`. The JSON is the single source of truth shared by the CDK stack (for EventBridge targets) and the manual test script.
 
 ---
 
-## Conclusion
+## Best practices
 
-This project is designed to be extensible. We encourage developers to modify and improve the system to better serve their needs. If you create useful extensions, consider contributing back to the project.
-
-For questions or support, please [INSERT_SUPPORT_INSTRUCTIONS].
-
+- Run `cdk synth` before deploying to catch TypeScript compilation errors and CDK validation issues.
+- Do not commit `.env` files. Use `.env.example` as the template and keep secrets local.
+- After Lambda code-only changes, use `cdk deploy KcmoChatbotKBStack --hotswap` for faster iteration.
+- After prompt or retrieval tuning, run the evaluation script to measure impact on the 47 golden questions before deploying to production.
+- If you add a new API or change system behavior, update the relevant doc in `docs/`.
