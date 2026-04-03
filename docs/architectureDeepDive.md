@@ -1,6 +1,6 @@
 # Architecture Deep Dive
 
-![Architecture Diagram](./media/architecture.jpeg)
+![Architecture Diagram](./media/architecture.png)
 
 ## Architecture
 
@@ -14,7 +14,7 @@
    - 6.2. Staff CC the outbound address (`outbound@yourdomain.com`) when sending.
    - 6.3. SES captures the CC'd email and stores it in S3 under `admin-responses/`.
    - 6.4. The daily KB sync ingests `admin-responses/` into the Knowledge Base so future queries benefit from real staff-approved answers.
-7. **Knowledge Base construction:** An EventBridge rule triggers a pre-crawl purge Lambda at 2:45 AM UTC every Sunday, deleting stale `kb-documents/` content. At 3:00 AM UTC, 13 ECS Fargate tasks launch concurrently — one per KCMO municipal website — crawling HTML, PDFs, and Office documents. A monthly KB sync ingests the fresh documents into the Knowledge Base.
+7. **Knowledge Base construction:** An EventBridge rule triggers a pre-crawl purge Lambda at 2:45 AM UTC every Sunday, deleting stale `kb-documents/` content. At 3:00 AM UTC, 13 ECS Fargate tasks launch concurrently — one per KCMO municipal website — crawling HTML, PDFs, and Office documents. A weekly KB sync ingests the fresh documents into the Knowledge Base.
 
 ## AWS Cloud Services
 
@@ -32,7 +32,7 @@
   - **Strands Agent Framework:** Lightweight `@tool` decorator-based tool-calling loop. Single tool (`knowledge_base_tool`) queries the KB and returns ranked results with scores and source URLs.
 - **Amazon S3 Vectors:** Fully managed vector store backend for the Bedrock Knowledge Base. Zero operational overhead — no capacity planning, automatic indexing and retrieval.
 - **Amazon S3:** Four buckets — email storage (`raw-emails/`), crawler/chatbot bucket (`kb-documents/`, `admin-responses/`), vector store (managed by S3 Vectors), and supplemental data (multimodal artifacts from Bedrock Data Automation: images, tables, charts).
-- **Amazon EventBridge:** Schedules four automated tasks — pre-crawl purge (Sun 2:45 AM UTC), weekly crawler (Sun 3:00 AM UTC, 13 targets across 3 rules), monthly KB docs sync (1st of month, 5:00 AM UTC), daily admin-responses sync (6:00 AM UTC).
+- **Amazon EventBridge:** Schedules four automated tasks — pre-crawl purge (Sun 2:45 AM UTC), weekly crawler (Sun 3:00 AM UTC, 13 targets across 3 rules), weekly KB docs sync (Sun 5:00 AM UTC), daily admin-responses sync (6:00 AM UTC).
 - **AWS CDK:** TypeScript infrastructure as code across three stacks: `KcmoChatbotCrawlerStack`, `EmailIngestionStack`, `KcmoChatbotKBStack`. Stack outputs are passed as CDK props — no hardcoded IDs.
 
 ## Processing Features

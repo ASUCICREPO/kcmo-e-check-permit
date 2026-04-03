@@ -2,6 +2,16 @@
 
 AI-powered email response system for the Kansas City, Missouri (KCMO) City Planning and Development Department. Automatically processes citizen permit inquiries, generates staff-reviewed draft responses using Amazon Bedrock and a municipal knowledge base, and captures approved responses for continuous learning.
 
+## Demo
+
+**Citizen Inquiry Flow** — Email arrives, AI draft generated, staff reviews and sends response:
+
+https://github.com/ASUCICREPO/kcmo-e-check-permit/blob/main/docs/media/kcmo-demo.mp4
+
+**Admin CC Learning Flow** — Staff CC's outbound address, response ingested into Knowledge Base:
+
+https://github.com/ASUCICREPO/kcmo-e-check-permit/blob/main/docs/media/kcmo-admin-demo.mp4
+
 ## Table of Contents
 
 | Index | Description |
@@ -16,7 +26,7 @@ AI-powered email response system for the Kansas City, Missouri (KCMO) City Plann
 
 Customer emails arrive via Amazon SES, are stored in S3, queued in SQS, and processed by a Lambda-hosted Strands AI agent that queries a Bedrock Knowledge Base populated by an automated ECS web crawler. The agent generates draft responses with citations, which are sent to staff for review. Staff-approved responses CC'd to the outbound address are ingested into the Knowledge Base daily, creating a continuous learning loop.
 
-![Architecture Diagram](./docs/media/architecture.jpeg)
+![Architecture Diagram](./docs/media/architecture.png)
 
 **Detailed architecture:** [docs/architectureDeepDive.md](./docs/architectureDeepDive.md)
 

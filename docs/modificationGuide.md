@@ -30,7 +30,7 @@ This guide is for developers extending or changing the KCMO E-Check Permit Chatb
 
 - **What:** Edit the agent's response style, tone, or instructions (e.g., more concise, different sign-off, stricter accuracy rules).
 - **Where:** `backend/lambda/response-generator/agent.py` — `SYSTEM_PROMPT` constant.
-- **How:** Update `SYSTEM_PROMPT` and redeploy `KcmoChatbotKBStack`. The prompt controls tool usage frequency, response format, accuracy requirements, and bilingual behavior. After changes, run `tests/test_local.py` against a subset of golden questions to verify quality before a full deployment.
+- **How:** Update `SYSTEM_PROMPT` and redeploy `KcmoChatbotKBStack`. The prompt controls tool usage frequency, response format, accuracy requirements, and bilingual behavior. After changes, run the local smoke test against a subset of golden questions to verify quality before a full deployment.
 
 ---
 
@@ -46,7 +46,7 @@ This guide is for developers extending or changing the KCMO E-Check Permit Chatb
 
 - **What:** Adjust the number of KB results retrieved or the minimum relevance score for filtering.
 - **Where:** `backend/lambda/response-generator/agent.py` — `knowledge_base_tool` function signature defaults (`number_of_results=8`, `min_score=0.5`).
-- **How:** Update the default values and redeploy. Raising `min_score` reduces noise but may miss relevant results; lowering it increases recall but may introduce less relevant content. Evaluate changes using `tests/evaluate_agent.py` against `tests/golden_questions.json` before deploying.
+- **How:** Update the default values and redeploy. Raising `min_score` reduces noise but may miss relevant results; lowering it increases recall but may introduce less relevant content. Evaluate changes against the golden question set before deploying.
 
 ---
 
@@ -81,5 +81,5 @@ This guide is for developers extending or changing the KCMO E-Check Permit Chatb
 - Run `cdk synth` before deploying to catch TypeScript compilation errors and CDK validation issues.
 - Do not commit `.env` files. Use `.env.example` as the template and keep secrets local.
 - After Lambda code-only changes, use `cdk deploy KcmoChatbotKBStack --hotswap` for faster iteration.
-- After prompt or retrieval tuning, run `tests/evaluate_agent.py` to measure impact on the 47 golden questions before deploying to production.
+- After prompt or retrieval tuning, run the evaluation script to measure impact on the 47 golden questions before deploying to production.
 - If you add a new API or change system behavior, update the relevant doc in `docs/`.
