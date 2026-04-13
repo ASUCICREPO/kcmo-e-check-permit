@@ -129,7 +129,7 @@ This guide provides step-by-step instructions for deploying the KCMO Email Chatb
    | Variable | Default | Description |
    |----------|---------|-------------|
    | `KNOWLEDGE_BASE_NAME` | `kcmo-knowledge-base` | Bedrock Knowledge Base name |
-   | `BEDROCK_MODEL_ID` | `anthropic.claude-3-sonnet-20240229-v1:0` | Bedrock model for answer synthesis |
+   | `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-4-6` | Bedrock model for answer synthesis |
    | `RESPONSE_GENERATOR_TIMEOUT_SEC` | `300` | Response generator Lambda timeout |
    | `RESPONSE_GENERATOR_MEMORY_MB` | `512` | Response generator Lambda memory |
    | `QUEUE_VISIBILITY_TIMEOUT_SEC` | `300` | SQS visibility timeout |
@@ -150,7 +150,7 @@ The response generator Lambda uses Amazon Bedrock for answer synthesis. You must
 1. Open the [Bedrock console](https://console.aws.amazon.com/bedrock/)
 2. Go to **Model access** in the left sidebar
 3. Enable access for:
-   - **Anthropic Claude 3 Sonnet** (or whichever model you set in `BEDROCK_MODEL_ID`)
+   - **Anthropic Claude Sonnet - 4.6** (or whichever model you set in `BEDROCK_MODEL_ID`)
    - **Amazon Titan Embed Text V2** (used for KB embeddings)
 4. Wait for access status to show "Access granted"
 
