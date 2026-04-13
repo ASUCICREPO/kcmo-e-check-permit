@@ -175,7 +175,7 @@ export class KnowledgeBaseStack extends cdk.Stack {
     responseGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
       resources: [
-        `arn:aws:bedrock:${this.region}::foundation-model/${cfg.bedrockModelId}`,
+        `arn:aws:bedrock:*::foundation-model/${cfg.bedrockModelId}`,
         `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.${cfg.bedrockModelId}`,
       ],
     }));
