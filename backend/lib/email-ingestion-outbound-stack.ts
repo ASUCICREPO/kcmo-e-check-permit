@@ -173,10 +173,14 @@ export class EmailIngestionOutboundStack extends cdk.Stack {
 
 
     // IAM: SES send permission scoped to outbound + staff review identities
+    // SES resolves email address identities up to the domain level, so we
+    // must include both the email address and the domain identity ARNs.
+    const outboundDomain = cfg.outboundEmailAddress.split('@')[1];
     this.outboundFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['ses:SendEmail'],
       resources: [
         `arn:aws:ses:${this.region}:${this.account}:identity/${cfg.outboundEmailAddress}`,
+        `arn:aws:ses:${this.region}:${this.account}:identity/${outboundDomain}`,
         `arn:aws:ses:${this.region}:${this.account}:identity/${cfg.staffReviewEmail}`,
       ],
     }));
