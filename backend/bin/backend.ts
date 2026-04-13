@@ -113,7 +113,7 @@ const kbStack = new KnowledgeBaseStack(app, 'KcmoChatbotKBStack', {
   crawlerBucket: crawlerStack.crawlerBucket,
   kbConfig: {
     knowledgeBaseName: getEnv('KNOWLEDGE_BASE_NAME', 'kcmo-knowledge-base'),
-    bedrockModelId:    getEnv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-6'),
+    bedrockModelId:    getEnv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-6'),
     allowedSenders:    getEnv('ALLOWED_SENDERS', ''),
     responseGeneratorFunctionName: getEnv('RESPONSE_GENERATOR_FUNCTION_NAME', 'kcmo-response-generator'),
     responseGeneratorTimeoutSec:   envInt('RESPONSE_GENERATOR_TIMEOUT_SEC', 300),
